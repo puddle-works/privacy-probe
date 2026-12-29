@@ -159,6 +159,11 @@ stored-data helper's instance. An expected file is a JSON list:
   that requires one is not probed ("an input could not be built").
 - Workflows and reports are not entry points in this version: they are
   listed as not probed.
+- The probe skips swamp's own records (its definitions, run records, locks
+  and databases) only at the exact paths and in the exact shapes of the swamp
+  versions it was tested with (see ADR 0004). The image follows the swamp you
+  run, and a swamp release that moves or reshapes those records makes them show
+  up as leaks until the probe is updated: a false alarm, never a missed leak.
 
 ## For the builder
 
