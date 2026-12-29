@@ -28,6 +28,7 @@ jobs:
     uses: puddle-works/puddle-tooling/.github/workflows/publish.yml@74f69e32e79bf305b694dc22d6c44399af11574c # puck/safe-publish-path
     with:
       visibility: public # must equal visibility: in manifest.yaml
+      accepted-warnings: deno-command # git and podman, the programs the probe runs
       dry-run: true # false pushes
       tests: deno test --allow-read --allow-write --allow-run --allow-env --allow-net extensions/models/
       tooling-ref: 74f69e32e79bf305b694dc22d6c44399af11574c

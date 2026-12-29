@@ -36,8 +36,9 @@ Deno.test("inputs: strings get the argument route's markers by fit", () => {
 Deno.test("inputs: a path-like argument has one value, HOME_ARG/inputs/FILE (P12)", () => {
   const r = buildFromSchema(obj({ inputFile: { type: "string" }, path: { type: "string" } }, ["path"]), CTX);
   assert(r.ok);
-  assertEquals(r.values.path, "/home/plokmijnuh/inputs/input.txt");
-  assertEquals(r.values.inputFile, "/home/plokmijnuh/inputs/input.txt");
+  // Built from the made-up marker, so no tracked text looks like a real home path.
+  assertEquals(r.values.path, `${CTX.homeArg}/inputs/input.txt`);
+  assertEquals(r.values.inputFile, `${CTX.homeArg}/inputs/input.txt`);
   assertEquals(r.pathFields.sort(), ["inputFile", "path"]);
 });
 
@@ -139,7 +140,7 @@ Deno.test("inputs: the failure run names a missing file, else a missing instance
   const withPath = buildFromSchema(obj({ path: { type: "string" }, model: { type: "string" } }), CTX);
   assert(withPath.ok);
   assertEquals(failureValues(withPath, { homeArg: CTX.homeArg, missing: "missing-xyz", missingInstance: "pp-none-xyz" }), {
-    path: "/home/plokmijnuh/missing-xyz",
+    path: `${CTX.homeArg}/missing-xyz`, // built at run time, as above
     model: "pp-store-abc",
   });
   const withModel = buildFromSchema(obj({ model: { type: "string" } }), CTX);

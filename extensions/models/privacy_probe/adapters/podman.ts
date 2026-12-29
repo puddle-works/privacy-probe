@@ -460,6 +460,11 @@ export class RealPodman implements Podman {
   ): Promise<{ ok: boolean; stdout: string }> {
     const bin = await this.#binary();
     if (!bin) return { ok: false, stdout: "" };
+    // Only fixed subcommands from this file: machine inspect, info, run --help, image
+    // exists, build of the shipped Containerfile.txt, inspect, and rm of a container by
+    // the name the probe gave it. An argument array, never a shell, a cleared
+    // environment and a timeout.
+    // swamp-quality-ignore deno-command: podman is the probe's isolation; fixed subcommands from this file, an argument array, never a shell, a cleared environment, a timeout
     const child = new Deno.Command(bin, {
       args,
       clearEnv: true,
@@ -540,6 +545,12 @@ export class RealPodman implements Podman {
     const bin = await this.#binary();
     if (!bin) throw new Error("podman is not installed");
     const argv = runArgv(spec, image, await this.platform());
+    // Every container runs with all capabilities dropped, no new privileges, pids and
+    // memory limits and only the probe's own box folders mounted; method runs have no
+    // network. The argv comes from runArgv, an array, never a shell; the sandbox key is
+    // passed by name from a cleared environment, never in argv; with a timeout and an
+    // output cap.
+    // swamp-quality-ignore deno-command: podman run is how the probe isolates each candidate run; argv from runArgv, an array, never a shell, the key passed by name, never in argv
     const child = new Deno.Command(bin, {
       args: argv,
       clearEnv: true,

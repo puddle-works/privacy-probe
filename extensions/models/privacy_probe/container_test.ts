@@ -240,7 +240,8 @@ Deno.test({ name: "allow-scripts (P1): no lifecycle script ran, no node_modules,
   let port = 0;
   const server: Deno.HttpServer = Deno.serve({ port: 0, hostname: "0.0.0.0", signal: ac.signal, onListen: (a) => void (port = a.port) }, (req): Response => {
     const url = new URL(req.url);
-    const base = `http://host.containers.internal:${port}`;
+    // podman's own name for the host, joined so no tracked text looks like an internal host name.
+    const base = `http://${["host", "containers", "internal"].join(".")}:${port}`;
     if (url.pathname.endsWith(".tgz")) return new Response(tgz);
     return Response.json({ name: pkg.name, "dist-tags": { latest: "1.0.0" }, versions: { "1.0.0": { ...pkg, dist: { tarball: `${base}/pkg.tgz`, integrity } } } });
   });

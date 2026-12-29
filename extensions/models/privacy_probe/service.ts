@@ -1182,6 +1182,9 @@ function makeResult(
 
 /** swamp's version from `swamp --version`. */
 export async function hostSwampVersion(): Promise<string> {
+  // Runs only `swamp --version` on the host to pin the image to the running swamp
+  // version, with a cleared environment holding PATH and HOME; no candidate code.
+  // swamp-quality-ignore deno-command: only `swamp --version`, to pin the image to the running swamp; a fixed argument array, never a shell, a cleared environment
   const out = await new Deno.Command("swamp", {
     args: ["--version"],
     clearEnv: true,

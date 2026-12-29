@@ -47,6 +47,10 @@ async function gitIn(
   extraEnv: Record<string, string> = {},
   input?: Uint8Array,
 ): Promise<GitOut> {
+  // Reads the given commit only (rev-parse, cat-file, ls-tree): fixed subcommands, an
+  // argument array, never a shell, a cleared environment with no user or system config,
+  // hooks and fsmonitor off and no lazy fetch, so nothing in the checkout runs.
+  // swamp-quality-ignore deno-command: git reads the one commit the probe is given: fixed read-only subcommands, an argument array, never a shell, a cleared environment, no hooks
   const child = new Deno.Command("git", {
     args: [
       "-c",

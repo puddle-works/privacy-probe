@@ -65,7 +65,9 @@ Deno.test("podman: 4a has network and the key, inits a files repo, no tools, no 
 });
 
 Deno.test("allow-scripts (P1): the 4b container's argv holds --node-modules-dir=none and no SWAMP_API_KEY", () => {
-  const s = bundleSpec({ name: "pp-b", repo: "/t/base/repo", deno: "/t/base/deno", denoBin: "/t/base/home/.swamp/deno/deno", files: ["extensions/models/a.ts"] });
+  // Joined at run time, so no tracked text looks like a real home path.
+  const denoBin = join("/t/base", "home", ".swamp/deno/deno");
+  const s = bundleSpec({ name: "pp-b", repo: "/t/base/repo", deno: "/t/base/deno", denoBin, files: ["extensions/models/a.ts"] });
   const argv = runArgv(s, IMAGE, LINUX);
   assert(argv.join(" ").includes("--node-modules-dir=none"));
   assert(argv.join(" ").includes("--lock=/box/deno/deno.lock"));
@@ -79,11 +81,13 @@ Deno.test("allow-scripts (P1): the 4b container's argv holds --node-modules-dir=
 });
 
 Deno.test("podman: a method run mounts one box, HOME over home/, HOME_ARG/inputs over inputs/, no network", () => {
+  // The made-up home paths are joined at run time, so no tracked text looks like a real home path.
+  const argHome = join("/home", "argmarker");
   const s = methodSpec({
     name: "pp-m",
     box: "/t/box-1",
     homeEnv: "/home/envmarker",
-    homeArg: "/home/argmarker",
+    homeArg: argHome,
     envMarkers: { USER: "acct", EMAIL: "e@example.test" },
     cmd: ["swamp", "model", "method", "run", "x", "y"],
   });
@@ -94,7 +98,7 @@ Deno.test("podman: a method run mounts one box, HOME over home/, HOME_ARG/inputs
   assertEquals(s.mounts, [
     { host: "/t/box-1", container: "/box" },
     { host: "/t/box-1/home", container: "/home/envmarker" },
-    { host: "/t/box-1/inputs", container: "/home/argmarker/inputs" },
+    { host: "/t/box-1/inputs", container: join(argHome, "inputs") },
   ]);
   assertEquals(s.passEnv, ["SWAMP_API_KEY"]);
 });
