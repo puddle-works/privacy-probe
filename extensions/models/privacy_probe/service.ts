@@ -105,7 +105,11 @@ export interface Ports {
     markers?: (markers: Marker[]) => void;
     beforeCleanup?: (folders: string[], containers: string[]) => Promise<void>;
     /** A run's box, before it is removed: for the tests that read what a fixture left (AC9). */
-    afterRun?: (box: string, method: string, run: "planted" | "failure") => Promise<void>;
+    afterRun?: (
+      box: string,
+      method: string,
+      run: "planted" | "failure",
+    ) => Promise<void>;
   };
 }
 

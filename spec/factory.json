@@ -16,10 +16,19 @@
   },
   "methods": [
     {
-      "name": "run",
+      "name": "probe",
       "model": "extensions/models/privacy_probe.ts",
       "workflow": "workflows/workflow-privacy-probe.yaml",
-      "recipe": "workflows/workflow-privacy-probe-recipe.yaml",
+      "readOnly": false,
+      "serves": [
+        "e551d08f-e219-4a98-91a3-487e2f51d2c7"
+      ]
+    },
+    {
+      "name": "latest",
+      "model": "extensions/models/privacy_probe.ts",
+      "workflow": "workflows/workflow-privacy-probe-found.yaml",
+      "recipe": "workflows/workflow-privacy-probe-found.yaml",
       "readOnly": true,
       "serves": [
         "e551d08f-e219-4a98-91a3-487e2f51d2c7"
@@ -31,8 +40,62 @@
     "workflow": "workflows/",
     "tests": "extensions/models/privacy_probe_test.ts"
   },
-  "reuse": [],
-  "fixtures": [],
+  "reuse": [
+    {
+      "path": "extensions/models/privacy_probe/service.ts",
+      "what": "runProbe: the 16 steps of one probe, with the podman, clock and file ports; call it, don't start swamp on this instance from a method"
+    },
+    {
+      "path": "extensions/models/privacy_probe/domain/forms.ts",
+      "what": "Scanner, scanChunks and redact: finding the markers and the sandbox key in every form, and redacting names"
+    },
+    {
+      "path": "extensions/models/privacy_probe/domain/markers.ts",
+      "what": "makeMarkers and markersFor: the 16 made-up markers, by kind and route"
+    },
+    {
+      "path": "extensions/models/privacy_probe/domain/answer.ts",
+      "what": "answerTexts: the found and missed texts from one stored result"
+    },
+    {
+      "path": "extensions/models/privacy_probe/domain/result.ts",
+      "what": "ResultSchema and AnswerSchema: the stored result's shape"
+    },
+    {
+      "path": "extensions/models/privacy_probe/adapters/git.ts",
+      "what": "checkCommit and readCommit: the raw copy of one commit under a safe git environment"
+    },
+    {
+      "path": "extensions/models/privacy_probe/adapters/workspace.ts",
+      "what": "writeCommit, makeBase, copyTree, walk and readChunks: safe writes and lstat walks"
+    },
+    {
+      "path": "extensions/models/privacy_probe/adapters/podman.ts",
+      "what": "RealPodman and the container specs: every container's base flags"
+    },
+    {
+      "path": "extensions/models/privacy_probe/testkit_test.ts",
+      "what": "newRepo, repoFromFixture, commitFromEntries and hashTree for tests that need a git checkout"
+    },
+    {
+      "path": "extensions/models/privacy_probe/service_test.ts",
+      "what": "FakePodman: runs the probe end to end without podman"
+    }
+  ],
+  "fixtures": [
+    {
+      "path": "tests/fixtures/",
+      "what": "One made-up candidate extension per folder, used by the container tests (AC1-AC9 and the P, Q, R and S tests); two-types holds a model file with no readable type name (T2)"
+    },
+    {
+      "path": "tests/fixtures/expected/expected.json",
+      "what": "An expected-outputs list for the expected fixture (AC8)"
+    },
+    {
+      "path": "extensions/models/privacy_probe/domain/result_test.ts",
+      "what": "exampleResult(): the stored result behind the agreed example answers"
+    }
+  ],
   "invariants": [
     {
       "id": "INV1",
