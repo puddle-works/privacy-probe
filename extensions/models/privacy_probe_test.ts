@@ -149,3 +149,33 @@ Deno.test("latest: a stored result that is not a result is refused, not answered
   await assertRejects(() => model.methods.latest.execute({}, c.context));
   assertEquals(c.writes.length, 0);
 });
+
+Deno.test("probe logs one line at its start and one at its end, with no marker, key or candidate output", async () => {
+  const stored = exampleResult();
+  using _run = stub(behaviour, "run", () => Promise.resolve(stored));
+  const lines: string[] = [];
+  const commit = "1a2b3c4" + "d".repeat(33);
+  const key = "swk_logtest_0123456789";
+  await model.methods.probe.execute(RunArgsSchema.parse({ ...REQUIRED, commit }), {
+    globalArgs: { sandboxApiKey: key },
+    writeResource: (_s, name) => Promise.resolve({ name }),
+    extensionFile: (path) => path,
+    logger: { info: (m: string) => void lines.push(m) },
+  });
+  assertEquals(lines.length, 2);
+  assertEquals(lines[0], "privacy probe started: commit 1a2b3c4");
+  assertEquals(lines[1], "privacy probe finished: example-extension at 1a2b3c4, leaks found, 4 of 5 methods probed, 1 leak");
+  for (const l of lines) assertEquals(l.includes(key), false);
+});
+
+Deno.test("latest logs one line at its start and one at its end", async () => {
+  for (const [stored, end] of [
+    [null, "latest privacy probe answer written: no probe has run yet"],
+    [exampleResult(), "latest privacy probe answer written: example-extension at 1a2b3c4, leaks found"],
+  ] as const) {
+    const c = latestContext(stored);
+    const lines: string[] = [];
+    await model.methods.latest.execute({}, { ...c.context, logger: { info: (m: string) => void lines.push(m) } });
+    assertEquals(lines, ["latest privacy probe answer: reading the latest stored result", end]);
+  }
+});

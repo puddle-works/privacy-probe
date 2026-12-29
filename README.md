@@ -181,17 +181,20 @@ $DENO check extensions/models/privacy_probe.ts
 $DENO test --allow-read --allow-write --allow-run --allow-env --allow-net extensions/models/
 ```
 
-The podman checks that need no key run when the probe's image and the deno
-stand-in image are present and `PRIVACY_PROBE_IMAGE` names the probe's image
-(`podman pull docker.io/denoland/deno:debian-2.9.9`). The container tests need
-the sandbox key in `PRIVACY_PROBE_SANDBOX_KEY`; read it without echoing it:
+These are the unit tests: `make test` runs the same, and every one of them
+runs (none is skipped). The tests against real podman and a real swamp in
+the container are in `tests/container/` and run only with
+`make test-container`. It needs podman (on macOS a running podman machine)
+and the sandbox key in `PRIVACY_PROBE_SANDBOX_KEY`, and stops at once without
+the key. It builds the probe's image for the running swamp if it is missing,
+pulls the deno stand-in image (`docker.io/denoland/deno:debian-2.9.9`) if it
+is missing, and names the image in `PRIVACY_PROBE_IMAGE` for the tests. Read
+the key without echoing it:
 
 ```bash
 read -rs PRIVACY_PROBE_SANDBOX_KEY && export PRIVACY_PROBE_SANDBOX_KEY
-make test
+make test-container
 ```
-
-Without them those tests are skipped with a message.
 
 CI (`.github/workflows/ci.yml`) runs the tests and a publish dry run. The
 dry run needs two repository secrets, `SWAMP_API_KEY` and

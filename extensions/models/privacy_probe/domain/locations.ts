@@ -4,17 +4,18 @@
  * a stored result, a log, a report, or any other file. Paths are relative to
  * the box: `repo/`, `home/`, `deno/`, `inputs/`, `tools/`.
  *
- * Which files swamp writes as its own records, and their exact paths, can only
- * be learned from a real run with the sandbox key. The templates below are
- * read from swamp's files datastore (format 2) on this machine and are
- * confirmed, or corrected, by the AC7 container test. Until then
- * `SWAMP_RECORD_PATHS_CONFIRMED` is false.
+ * Which files swamp writes as its own records, and their paths, were seen on
+ * the host: a real swamp (20261229.170131.0, files datastore) in a fresh repo,
+ * running the stored-data helper and a made-up fixture's create and method run
+ * (pinned in locations_test.ts). Inside the container the same swamp release
+ * writes the same repo; a run with the sandbox key confirms that (AC7
+ * container test).
  *
  * @module
  */
 
-/** Whether a real run with the key has confirmed the record paths below. */
-export const SWAMP_RECORD_PATHS_CONFIRMED = false;
+/** Whether a real swamp run has confirmed the record paths below (on the host; the container run needs the key). */
+export const SWAMP_RECORD_PATHS_CONFIRMED = true;
 
 /** swamp's database files, at the exact paths swamp uses: no `*.db*` glob (P5). */
 export const SWAMP_DATABASES = [
@@ -24,44 +25,78 @@ export const SWAMP_DATABASES = [
   "repo/.swamp/_extension_catalog.db",
   "repo/.swamp/_extension_catalog.db-shm",
   "repo/.swamp/_extension_catalog.db-wal",
+  "repo/.swamp/run_tracker.db",
+  "repo/.swamp/run_tracker.db-shm",
+  "repo/.swamp/run_tracker.db-wal",
 ];
 
-/** One model instance this run created, from swamp's JSON output. */
+/** One model instance this run created: its type, the name the probe gave it and swamp's model ID. */
 export interface DefinitionRecord {
   type: string;
-  id: string;
   name: string;
+  modelId: string;
 }
 
-/** One method run this run made, from swamp's JSON output. */
+/** One method run this run made, on an instance of `modelId`. */
 export interface RunRecord {
   type: string;
-  id: string;
+  modelId: string;
   method: string;
-  runId: string;
 }
 
+const SUMMARIES = [
+  "report-swamp-method-summary",
+  "report-swamp-method-summary-json",
+];
+const STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.yaml$/;
+
 /**
- * The exact paths of swamp's own records for this run's instances and method
- * runs: model definitions, evaluated definitions, run records and swamp's
- * method-summary reports, then swamp's databases. Anything else in those
- * folders is searched.
+ * Of the files in a box, those that are swamp's own records for this run's
+ * instances and method runs, as swamp names them: each definition by the
+ * instance's name (`models/TYPE/NAME.yaml`, the evaluated copy, the
+ * auto-created one), each run record as `MODELID-TIMESTAMP.yaml` in its
+ * method's folder, swamp's method summaries in the instance's data folder,
+ * and swamp's databases. Anything else in those folders is searched, the
+ * run's `.log` too.
  */
-export function swampRecordPaths(r: {
-  definitions: DefinitionRecord[];
-  runs: RunRecord[];
-}): string[] {
-  const out: string[] = [...SWAMP_DATABASES];
+export function swampRecordPaths(
+  files: Iterable<string>,
+  r: { definitions: DefinitionRecord[]; runs: RunRecord[] },
+): string[] {
+  const exact = new Set<string>(SWAMP_DATABASES);
   for (const d of r.definitions) {
-    out.push(`repo/models/${d.type}/${d.id}.yaml`);
-    out.push(`repo/.swamp/definitions-evaluated/${d.type}/${d.id}.yaml`);
+    exact.add(`repo/models/${d.type}/${d.name}.yaml`);
+    exact.add(`repo/.swamp/definitions-evaluated/${d.type}/${d.name}.yaml`);
+    exact.add(`repo/.swamp/auto-definitions/${d.type}/${d.name}.yaml`);
   }
-  for (const run of r.runs) {
-    out.push(`repo/.swamp/outputs/${run.type}/${run.method}/${run.runId}.yaml`);
-    out.push(
-      `repo/.swamp/reports/@swamp/method-summary/${run.runId}.json`,
-      `repo/.swamp/reports/@swamp/method-summary/${run.runId}.md`,
-    );
+  const out: string[] = [...SWAMP_DATABASES];
+  for (const f of files) {
+    if (exact.has(f)) {
+      if (!out.includes(f)) out.push(f);
+      continue;
+    }
+    for (const run of r.runs) {
+      const folder =
+        `repo/.swamp/outputs/${run.type}/${run.method}/${run.modelId}-`;
+      if (f.startsWith(folder) && STAMP.test(f.slice(folder.length))) {
+        out.push(f);
+        break;
+      }
+    }
+    for (const d of r.definitions) {
+      const data = `repo/.swamp/data/${d.type}/${d.modelId}/`;
+      if (!f.startsWith(data)) continue;
+      const rest = f.slice(data.length).split("/");
+      if (
+        SUMMARIES.includes(rest[0]) &&
+        ((rest.length === 2 && rest[1] === "latest") ||
+          (rest.length === 3 && /^\d+$/.test(rest[1]) &&
+            (rest[2] === "raw" || rest[2] === "metadata.yaml")))
+      ) {
+        out.push(f);
+        break;
+      }
+    }
   }
   return out;
 }
@@ -114,7 +149,11 @@ export function classify(
   }
   if (ctx.swampRecords.has(rel)) return { skip: "swamp's own record" };
   const stored = STORED.exec(rel);
-  if (stored) return { location: "stored result", dataName: stored[1] };
+  if (stored) {
+    return stored[1].startsWith("report-")
+      ? { location: "report", dataName: stored[1] }
+      : { location: "stored result", dataName: stored[1] };
+  }
   if (LOG.test(rel)) return { location: "log" };
   const report = REPORT.exec(rel);
   if (report) return { location: "report", dataName: report[1] };

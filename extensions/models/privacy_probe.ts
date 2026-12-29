@@ -107,6 +107,12 @@ interface ProbeContext {
 interface LatestContext {
   readResource: (name: string) => Promise<Record<string, unknown> | null>;
   writeResource: ProbeContext["writeResource"];
+  logger?: { info: (message: string) => void };
+}
+
+/** "CANDIDATE at SHORT": the candidate's name as stored (already redacted) and the short commit. */
+function which(r: Result): string {
+  return `${r.candidate} at ${r.commit.slice(0, 7)}`;
 }
 
 /**
@@ -190,8 +196,20 @@ export const model = {
         "could not probe and why.",
       arguments: RunArgsSchema,
       execute: async (args: RunArgs, context: ProbeContext) => {
+        // Only the commit, the stored (redacted) name, the verdict and counts:
+        // never a marker, the key or anything the candidate printed.
+        context.logger?.info(
+          `privacy probe started: commit ${args.commit.slice(0, 7)}`,
+        );
         const result = await behaviour.run(args, context.globalArgs, context);
         const handle = await context.writeResource("result", "result", result);
+        const total = result.methodsProbed + result.methodsNotProbed;
+        const leaks = result.leaks.length;
+        context.logger?.info(
+          `privacy probe finished: ${which(result)}, ${result.verdict}, ` +
+            `${result.methodsProbed} of ${total} methods probed, ` +
+            `${leaks} leak${leaks === 1 ? "" : "s"}`,
+        );
         return { dataHandles: [handle] };
       },
     },
@@ -202,6 +220,9 @@ export const model = {
         "starts nothing.",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, context: LatestContext) => {
+        context.logger?.info(
+          "latest privacy probe answer: reading the latest stored result",
+        );
         const stored = await context.readResource("result");
         let latest: Result | null = null;
         if (stored) {
@@ -217,6 +238,13 @@ export const model = {
           "answer",
           "answer",
           answerTexts(latest),
+        );
+        context.logger?.info(
+          `latest privacy probe answer written: ${
+            latest
+              ? `${which(latest)}, ${latest.verdict}`
+              : "no probe has run yet"
+          }`,
         );
         return { dataHandles: [handle] };
       },

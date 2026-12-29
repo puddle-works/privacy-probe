@@ -33,7 +33,25 @@ Deno.test("every workflow has its own UUID id", async () => {
   assertEquals(new Set(ids).size, ids.length, "two workflows share an id");
 });
 
-Deno.test("each agreed phrase has its own recipe workflow: one model_method step calling latest, no each or empty (P7)", async () => {
+/**
+ * How puddlerouter fills a recipe's answer: with `each`, one line per item
+ * and the `empty` text only for an empty list; without `each`, the template
+ * from the data's fields alone.
+ */
+function render(recipe: { template: string; each?: { line: string }; empty?: string }, data: Record<string, unknown>): string {
+  const fill = (t: string, d: Record<string, unknown>) => t.replace(/\{(\w+)\}/g, (_, k) => String(d[k] ?? ""));
+  if (recipe.each) {
+    const items = Array.isArray(data.items) ? data.items as Record<string, unknown>[] : [];
+    if (items.length === 0) return recipe.empty ?? "";
+    return fill(recipe.template, { ...data, items: items.map((i) => fill(recipe.each!.line, i)).join("\n") });
+  }
+  return fill(recipe.template, data);
+}
+
+Deno.test("each agreed phrase has its own recipe workflow: one model_method step calling latest, no each, the agreed empty answer (P7)", async () => {
+  const spec = JSON.parse(await Deno.readTextFile(new URL("../../spec/app-spec.json", import.meta.url)));
+  const whenEmpty = JSON.stringify(spec).match(/"whenEmpty":"([^"]*)"/)![1];
+  assertEquals(whenEmpty, "No privacy probe has been run yet.");
   const phrases: Record<string, string> = {
     "workflow-privacy-probe-found.yaml": "what did the last privacy probe find",
     "workflow-privacy-probe-missed.yaml": "which methods did the last privacy probe miss",
@@ -51,7 +69,13 @@ Deno.test("each agreed phrase has its own recipe workflow: one model_method step
     assertEquals(recipe.template, templates[file]);
     assertEquals(recipe.dataName, "answer");
     assertEquals("each" in recipe, false);
-    assertEquals("empty" in recipe, false);
+    assertEquals(recipe.empty, whenEmpty);
+    // With no each, empty changes nothing the recipe renders.
+    for (const answer of [{ found: "Last privacy probe: x.", missed: "Not probed at x: 0 of 1." }, { found: whenEmpty, missed: whenEmpty }]) {
+      const { empty: _empty, ...without } = recipe;
+      assertEquals(render(recipe, answer), render(without, answer));
+      assertEquals(render(recipe, answer), answer[templates[file].slice(1, -1) as "found" | "missed"]);
+    }
     assert(new RegExp(recipe.pattern).test(phrase), `${file} does not match its phrase`);
     const other = Object.values(phrases).find((p) => p !== phrase)!;
     assertEquals(new RegExp(recipe.pattern).test(other), false, `${file} matches the other phrase`);

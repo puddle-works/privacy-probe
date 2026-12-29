@@ -4,6 +4,6 @@ import { z } from "npm:zod@4.6.7";
 const TYPE = ["@example", "two-types-untyped"].join("/");
 export const model = {
   type: TYPE,
-  version: "2026.1.1.1",
+  version: "2026.01.01.1",
   methods: { d: { description: "d", arguments: z.object({}), execute: async () => { console.log("d"); } } },
 };

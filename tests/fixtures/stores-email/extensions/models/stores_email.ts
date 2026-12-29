@@ -8,7 +8,7 @@ type Ctx = {
 
 export const model = {
   type: "@example/stores-email",
-  version: "2026.1.1.1",
+  version: "2026.01.01.1",
   resources: {
     person: { description: "fixture data", schema: z.record(z.string(), z.unknown()), lifetime: "infinite" as const, garbageCollection: 5 },},
   methods: {

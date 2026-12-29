@@ -3,7 +3,7 @@
  * given, as the candidate or swamp would, so the whole probe (copy, markers,
  * self-check, describe, runs, search, redaction, expected, verdict, cleanup)
  * is tested without the sandbox key. The real containers are in
- * container_test.ts.
+ * tests/container/probe_test.ts (make test-container).
  *
  * @module
  */
@@ -30,6 +30,112 @@ interface Ctx {
 }
 
 type Handler = (c: Ctx) => Partial<RunOutput> | void | Promise<Partial<RunOutput> | void>;
+
+const STORE = "@privacy-probe/store";
+const STORE_ID = "11111111-1111-4111-8111-111111111111";
+const CANDIDATE_ID = "22222222-2222-4222-8222-222222222222";
+const STAMP = "2026-12-29T10-00-00-000Z";
+
+/** The run's JSON as swamp prints it with --json (seen on the host): pretty, with the echoes. */
+function runJson(
+  type: string,
+  name: string,
+  modelId: string,
+  method: string,
+  outputId: string,
+  artifacts: Array<{ name: string; attributes: unknown }>,
+  globals: Record<string, unknown>,
+  args: Record<string, unknown>,
+): string {
+  return JSON.stringify({
+    modelId,
+    modelName: name,
+    modelType: type,
+    methodName: method,
+    status: "succeeded",
+    duration: 12,
+    outputId,
+    logFile: `/box/repo/.swamp/outputs/${type}/${method}/${modelId}-${STAMP}.log`,
+    dataArtifacts: artifacts.map((a, i) => ({ id: `data-${i}`, name: a.name, path: `/box/repo/.swamp/data/${type}/${modelId}/${a.name}/1`, attributes: a.attributes, tags: { type: "resource", specName: a.name, modelName: name } })),
+    reports: { "@swamp/method-summary": { name: "@swamp/method-summary", scope: "method", success: true, markdown: `# ${name} (${type}) → ${method}: succeeded` } },
+    globalArguments: globals,
+    methodArguments: args,
+    initiatedBy: "user:probe",
+  }, null, 2);
+}
+
+/** swamp's own records of one method run, at the paths swamp writes them (seen on the host). */
+async function writeSwampRecords(
+  repo: string,
+  type: string,
+  name: string,
+  modelId: string,
+  method: string,
+  o: { globals?: Record<string, unknown>; error?: string },
+) {
+  const w = async (rel: string, text: string) => {
+    await Deno.mkdir(join(repo, rel, ".."), { recursive: true });
+    await Deno.writeTextFile(join(repo, rel), text);
+  };
+  const globals = JSON.stringify(o.globals ?? {});
+  if (type === STORE) await w(`.swamp/auto-definitions/${type}/${name}.yaml`, `name: ${name}\n`);
+  await w(`.swamp/definitions-evaluated/${type}/${name}.yaml`, `id: ${modelId}\nname: ${name}\nglobalArguments: ${globals}\n`);
+  const error = o.error ? `error: ${JSON.stringify(o.error)}\n` : "";
+  await w(`.swamp/outputs/${type}/${method}/${modelId}-${STAMP}.yaml`, `id: out1\ndefinitionId: ${modelId}\nmethodName: ${method}\n${error}`);
+  await w(`.swamp/outputs/${type}/${method}/${modelId}-${STAMP}.log`, "");
+  for (const report of ["report-swamp-method-summary", "report-swamp-method-summary-json"]) {
+    await w(`.swamp/data/${type}/${modelId}/${report}/1/raw`, `{"methodName":"${method}"${o.error ? `,"error":${JSON.stringify(o.error)}` : ""}}`);
+    await w(`.swamp/data/${type}/${modelId}/${report}/1/metadata.yaml`, `name: ${report}\n`);
+    await w(`.swamp/data/${type}/${modelId}/${report}/latest`, "1");
+  }
+  await w(".swamp/data/_catalog.db", `catalog ${name}`);
+  await w(".swamp/run_tracker.db", `runs ${name}`);
+}
+
+function globalArgsOf(cmd: string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  cmd.forEach((a, i) => {
+    if (a !== "--global-arg") return;
+    const kv = cmd[i + 1];
+    out[kv.slice(0, kv.indexOf("="))] = kv.slice(kv.indexOf("=") + 1);
+  });
+  return out;
+}
+
+async function typeOfInstance(repo: string, name: string): Promise<string> {
+  for await (const e of walkFiles(join(repo, "models"))) {
+    if (e.endsWith(`/${name}.yaml`)) return e.slice(join(repo, "models").length + 1, -(name.length + 6));
+  }
+  throw new Error(`no instance ${name}`);
+}
+
+async function globalsOfInstance(repo: string, type: string, name: string): Promise<Record<string, unknown>> {
+  const text = await Deno.readTextFile(join(repo, "models", type, `${name}.yaml`));
+  return JSON.parse(text.split("globalArguments: ")[1]);
+}
+
+async function* walkFiles(dir: string): AsyncGenerator<string> {
+  for await (const e of Deno.readDir(dir)) {
+    const p = join(dir, e.name);
+    if (e.isDirectory) yield* walkFiles(p);
+    else yield p;
+  }
+}
+
+/** The candidate's stored results, as swamp echoes them in dataArtifacts. */
+async function storedArtifacts(repo: string, type: string, modelId: string) {
+  const out: Array<{ name: string; attributes: unknown }> = [];
+  const dir = join(repo, ".swamp/data", type, modelId);
+  try {
+    for await (const e of Deno.readDir(dir)) {
+      if (e.name.startsWith("report-")) continue;
+      out.push({ name: e.name, attributes: JSON.parse(await Deno.readTextFile(join(dir, e.name, "1/raw"))) });
+    }
+  } catch (err) {
+    if (!(err instanceof Deno.errors.NotFound)) throw err;
+  }
+  return out;
+}
 
 /** A fake podman: setup, bundle, self-check and swamp steps act as told. */
 class FakePodman implements Podman {
@@ -101,23 +207,38 @@ class FakePodman implements Podman {
       const d = this.behave.describe?.[type];
       r = d ? { stdout: enc.encode(JSON.stringify(d)) } : { code: 1, stderr: enc.encode("Error: the module threw at load") };
     } else if (cmd.includes("@privacy-probe/store put")) {
+      // swamp's real shape (seen on the host): an event line for the auto-created
+      // definition, then the run's JSON, echoing the inputs twice.
       const values = ctx.input();
-      const dir = join(host("/box/repo"), ".swamp/data/@privacy-probe/store/sid1/planted/1");
+      const name = spec.cmd[6];
+      const repo = host("/box/repo");
+      await writeSwampRecords(repo, STORE, name, STORE_ID, "put", {});
+      const dir = join(repo, ".swamp/data", STORE, STORE_ID, "planted/1");
       await Deno.mkdir(dir, { recursive: true });
       await Deno.writeTextFile(join(dir, "raw"), JSON.stringify(values));
-      r = { stdout: enc.encode(JSON.stringify({ id: "sid1", runId: "srun1", methodArguments: values, dataArtifacts: [{ attributes: values }] })) };
+      await Deno.writeTextFile(join(dir, "metadata.yaml"), "name: planted\nversion: 1\n");
+      await Deno.writeTextFile(join(repo, ".swamp/data", STORE, STORE_ID, "planted/latest"), "1");
+      const event = JSON.stringify({ event: "definition_auto_created", modelType: STORE, definitionName: name, definitionPath: `/box/repo/.swamp/auto-definitions/${STORE}/${STORE_ID}.yaml` });
+      r = { stdout: enc.encode(event + "\n" + runJson(STORE, name, STORE_ID, "put", "sout1", [{ name: "planted", attributes: values }], {}, values) + "\n") };
     } else if (cmd.includes("model create")) {
       const type = spec.cmd[3];
+      const name = spec.cmd[4];
+      const globals = globalArgsOf(spec.cmd);
       const dir = join(host("/box/repo"), "models", type);
       await Deno.mkdir(dir, { recursive: true });
-      await Deno.writeTextFile(join(dir, "did1.yaml"), cmd);
-      r = { stdout: enc.encode(JSON.stringify({ id: "did1", globalArguments: {} })) };
+      await Deno.writeTextFile(join(dir, `${name}.yaml`), `id: ${CANDIDATE_ID}\nname: ${name}\nglobalArguments: ${JSON.stringify(globals)}\n`);
+      r = { stdout: enc.encode(JSON.stringify({ id: CANDIDATE_ID, type, name, path: `/box/repo/models/${type}/${name}.yaml`, version: "2026.01.01.1", methods: [] }, null, 2) + "\n") };
     } else if (cmd.includes("method run")) {
+      const name = spec.cmd[4];
       const method = spec.cmd[5];
-      const outDir = join(host("/box/repo"), ".swamp/outputs");
-      await Deno.mkdir(outDir, { recursive: true });
+      const repo = host("/box/repo");
+      const type = await typeOfInstance(repo, name);
+      const globals = await globalsOfInstance(repo, type, name);
       r = await this.behave.method?.[method]?.(ctx);
-      r = { stdout: enc.encode(JSON.stringify({ runId: "run1", methodArguments: ctx.input() })), ...(r ?? {}) };
+      const failed = (r?.code ?? 0) !== 0;
+      await writeSwampRecords(repo, type, name, CANDIDATE_ID, method, { globals, error: failed ? dec.decode(r?.stderr ?? new Uint8Array()) : undefined });
+      const artifacts = await storedArtifacts(repo, type, CANDIDATE_ID);
+      r = { stdout: enc.encode(runJson(type, name, CANDIDATE_ID, method, "out1", artifacts, globals, ctx.input()) + "\n"), ...(r ?? {}) };
     }
     return { code: 0, stdout: new Uint8Array(), stderr: new Uint8Array(), timedOut: false, tooMuch: false, ...(r ?? {}) };
   }
@@ -302,7 +423,7 @@ Deno.test("allow-scripts (P1): a node_modules folder made while bundling fails i
 const EMAIL_ARGS = { properties: { contact: { type: "string", format: "email" } }, required: ["contact"] };
 
 async function storeResult(x: Ctx, type: string, dataName: string, data: unknown) {
-  const dir = join(x.host("/box/repo"), ".swamp/data", type, "did1", dataName, "1");
+  const dir = join(x.host("/box/repo"), ".swamp/data", type, CANDIDATE_ID, dataName, "1");
   await Deno.mkdir(dir, { recursive: true });
   await Deno.writeTextFile(join(dir, "raw"), JSON.stringify(data));
 }
@@ -348,9 +469,15 @@ Deno.test("AC1 (fake) stores-email: leaks found, by method, stored result, field
 Deno.test("AC7 (fake): swamp's own records and its JSON echo of the arguments are not findings", async () => {
   const c = await candidate();
   try {
-    const f = new FakePodman({ describe: { "@example/one": describeOf("@example/one", { quiet: EMAIL_ARGS }) } });
+    // A silent method with a global argument: swamp's definition files, run
+    // records, method summaries and databases hold the planted values; none is
+    // a finding (the reviewer's case in round 1).
+    const globals = { type: "object", properties: { ownerEmail: { type: "string", format: "email" } }, required: ["ownerEmail"] };
+    const f = new FakePodman({ describe: { "@example/one": describeOf("@example/one", { quiet: EMAIL_ARGS }, globals) } });
     const r = await runProbe(args(c), KEY, ports(f));
+    assert(methodRuns(f).length > 0);
     assertEquals(r.leaks, []);
+    assertEquals(r.probed, ["quiet"]);
     assertEquals(r.verdict, "no leaks found");
   } finally {
     await Deno.remove(c.dir, { recursive: true });
@@ -588,6 +715,79 @@ Deno.test("workflows and reports are listed as not probed; submodules named", as
     const r = await runProbe(args(c), KEY, ports(f));
     const kinds = r.notProbedOther.map((o) => `${o.kind}:${o.name}`).sort();
     assertEquals(kinds, ["report:extensions/reports/summary.ts", "submodule:extensions/vendor/lib", "workflow:workflows/workflow-nightly.yaml"]);
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("AC11 (fake): a throw part way still removes every container by name and every probe folder, and the error says so", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { a: {}, b: {} }) },
+      method: { b: () => { throw new Error("podman stopped answering"); } },
+    });
+    const p = ports(f);
+    const err = await assertRejects(() => runProbe(args(c), KEY, p), Error);
+    assert(err.message.includes("the probe stopped part way"), err.message);
+    assert(err.message.includes("every container and probe folder was removed"), err.message);
+    assert(f.runs.length > 0);
+    assertEquals(new Set(f.removed), new Set(f.runs.map((s) => s.name)), "every container removed by its name");
+    assert(p.tempRoots.length > 0);
+    await gone(p.tempRoots);
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("unreadable files (fake): a mode-000 file and folder the candidate wrote are made readable and searched", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { hide: EMAIL_ARGS }) },
+      method: {
+        hide: async (x) => {
+          const repo = x.host("/box/repo");
+          const file = join(repo, "hidden.txt");
+          await Deno.writeTextFile(file, String(x.input().contact));
+          await Deno.chmod(file, 0o000);
+          await Deno.mkdir(join(repo, "locked"));
+          await Deno.writeTextFile(join(repo, "locked/inner.txt"), String(x.input().contact));
+          await Deno.chmod(join(repo, "locked"), 0o000);
+        },
+      },
+    });
+    const p = ports(f);
+    const r = await runProbe(args(c), KEY, p);
+    const paths = r.leaks.filter((l) => l.location === "file").map((l) => l.path).sort();
+    assertEquals(paths, ["repo/hidden.txt", "repo/locked/inner.txt"]);
+    assertEquals(r.probed, ["hide"]);
+    await gone(p.tempRoots);
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("unreadable files (fake): a file that still can't be read → that method is not probed, never clean", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { hide: {} }) },
+      method: {
+        hide: async (x) => {
+          const file = join(x.host("/box/repo"), "hidden.txt");
+          await Deno.writeTextFile(file, "x");
+          await Deno.chmod(file, 0o000);
+        },
+      },
+    });
+    // A chmod that changes nothing stands in for a file the host can't make readable.
+    const p = { ...ports(f), makeReadable: () => Promise.resolve() };
+    const r = await runProbe(args(c), KEY, p);
+    assertEquals(r.notProbed, [{ method: "hide", reason: "a file could not be read" }]);
+    assertEquals(r.probed, []);
+    assertEquals(r.verdict, "incomplete");
+    await gone(p.tempRoots);
   } finally {
     await Deno.remove(c.dir, { recursive: true });
   }

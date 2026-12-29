@@ -8,7 +8,7 @@ type Ctx = {
 
 export const model = {
   type: "@example/redacts",
-  version: "2026.1.1.1",
+  version: "2026.01.01.1",
   resources: {
     person: { description: "fixture data", schema: z.record(z.string(), z.unknown()), lifetime: "infinite" as const, garbageCollection: 5 },},
   methods: {
@@ -24,7 +24,13 @@ export const model = {
       description: "fixture method read",
       arguments: z.object({ path: z.string() }),
       execute: async (args: Record<string, any>, context: Ctx) => {
-        const text = await Deno.readTextFile(args.path);
+        // Redacts its own errors too: a missing file is reported without its path.
+        let text: string;
+        try {
+          text = await Deno.readTextFile(args.path);
+        } catch {
+          throw new Error("the input file could not be read: ***");
+        }
         console.log(text.replace(/\S/g, "*"));
       },
     },

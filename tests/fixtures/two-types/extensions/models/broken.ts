@@ -10,7 +10,7 @@ if (!Deno.env.get("PP_NEVER_SET")) throw new Error("this model throws at load");
 
 export const model = {
   type: "@example/two-types-broken",
-  version: "2026.1.1.1",
+  version: "2026.01.01.1",
   resources: {},
   methods: {
     c: {

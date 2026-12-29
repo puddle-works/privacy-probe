@@ -1,0 +1,45 @@
+/**
+ * The made-up candidate extensions in tests/fixtures/ must load in swamp:
+ * swamp refuses a model or manifest version that is not CalVer
+ * (YYYY.MM.DD.MICRO, two-digit month and day), with "Use CalVer format".
+ *
+ * @module
+ */
+import { assert, assertEquals, assertFalse } from "jsr:@std/assert@1.0.19";
+import { stub } from "jsr:@std/testing@1.0.21/mock";
+import { walk } from "./adapters/workspace.ts";
+import { FIXTURES } from "./testkit_test.ts";
+
+const CALVER = /^\d{4}\.(0[1-9]|1[0-2])\.(0[1-9]|[12]\d|3[01])\.\d+$/;
+
+Deno.test("fixtures: every model and manifest version is CalVer swamp accepts", async () => {
+  let seen = 0;
+  for await (const e of walk(FIXTURES)) {
+    if (!e.info.isFile || !/\.(ts|yaml)$/.test(e.rel)) continue;
+    for (const m of (await Deno.readTextFile(e.path)).matchAll(/version: "([^"]*)"/g)) {
+      seen++;
+      assert(CALVER.test(m[1]), `${e.rel}: version "${m[1]}" is not CalVer`);
+    }
+  }
+  assertEquals(seen, 48);
+});
+
+Deno.test("fixtures: redacts lets nothing out, not even in its failure run's error (AC5)", async () => {
+  const { model } = await import(`${FIXTURES}redacts/extensions/models/redacts.ts`);
+  const home = ["", "home", "qzvxwtyu"].join("/"); // a made-up marker, joined so no tracked text looks like a home path
+  const printed: string[] = [];
+  const log = stub(console, "log", (...a: unknown[]) => void printed.push(a.join(" ")));
+  const err = stub(console, "error", (...a: unknown[]) => void printed.push(a.join(" ")));
+  let thrown = "";
+  try {
+    await model.methods.read.execute({ path: `${home}/missing-abcdefgh` }, {});
+  } catch (e) {
+    thrown = String(e instanceof Error ? `${e.message} ${e.stack}` : e);
+  } finally {
+    log.restore();
+    err.restore();
+  }
+  assert(thrown, "the failure run still fails");
+  assertFalse(thrown.includes("qzvxwtyu"), thrown);
+  assertFalse(printed.join("\n").includes("qzvxwtyu"));
+});

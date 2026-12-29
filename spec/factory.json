@@ -85,7 +85,7 @@
   "fixtures": [
     {
       "path": "tests/fixtures/",
-      "what": "One made-up candidate extension per folder, used by the container tests (AC1-AC9 and the P, Q, R and S tests); two-types holds a model file with no readable type name (T2)"
+      "what": "One made-up candidate extension per folder, used by the container tests in tests/container/ (make test-container; AC1-AC9 and the P, Q, R and S tests); two-types holds a model file with no readable type name (T2)"
     },
     {
       "path": "tests/fixtures/expected/expected.json",

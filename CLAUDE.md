@@ -165,7 +165,8 @@ Not probed: sync (needs the network)
 - sync: needs the network
 
 Two recipe workflows send them to `latest`, each with one `model_method`
-step and neither using `each` or `empty`:
+step, neither using `each`, and both giving the agreed empty answer
+("No privacy probe has been run yet.") in `empty`:
 
 - `workflows/workflow-privacy-probe-found.yaml` answers the first phrase with
   the template `{found}`.

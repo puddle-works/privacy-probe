@@ -111,6 +111,71 @@ export interface Ports {
       run: "planted" | "failure",
     ) => Promise<void>;
   };
+  /**
+   * Makes a file or folder in a box readable (the host owns the box's files).
+   * Defaults to `Deno.chmod`; a test swaps it to stand in for a file that
+   * still can't be read.
+   */
+  makeReadable?: (path: string, mode: number) => Promise<void>;
+}
+
+/** A file or folder in a box that could not be read, even after making it readable. */
+class Unreadable extends Error {}
+
+const UNREADABLE = "a file could not be read";
+
+async function makeReadable(p: Probe, path: string, mode: number) {
+  try {
+    await (p.ports.makeReadable ?? Deno.chmod)(path, mode);
+  } catch {
+    // reported below, when the read still fails
+  }
+}
+
+/** Opens a regular file to check it can be read, making it readable once if not. */
+async function ensureReadable(p: Probe, path: string): Promise<void> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      (await Deno.open(path, { read: true })).close();
+      return;
+    } catch (err) {
+      if (!(err instanceof Deno.errors.PermissionDenied)) throw err;
+      if (attempt === 0) await makeReadable(p, path, 0o600);
+    }
+  }
+  throw new Unreadable(UNREADABLE);
+}
+
+/** walk(), but a folder that can't be listed is made readable once, else Unreadable. */
+async function* searchWalk(
+  p: Probe,
+  root: string,
+  rel = "",
+): AsyncGenerator<{ rel: string; path: string; info: Deno.FileInfo }> {
+  const dir = rel ? join(root, rel) : root;
+  const names: string[] = [];
+  for (let attempt = 0;; attempt++) {
+    try {
+      for await (const e of Deno.readDir(dir)) names.push(e.name);
+      break;
+    } catch (err) {
+      if (!(err instanceof Deno.errors.PermissionDenied) || attempt > 0) {
+        throw err instanceof Deno.errors.PermissionDenied
+          ? new Unreadable(UNREADABLE)
+          : err;
+      }
+      names.length = 0;
+      await makeReadable(p, dir, 0o700);
+    }
+  }
+  names.sort();
+  for (const name of names) {
+    const r = rel ? `${rel}/${name}` : name;
+    const path = join(root, r);
+    const info = await Deno.lstat(path);
+    yield { rel: r, path, info };
+    if (info.isDirectory && !info.isSymlink) yield* searchWalk(p, root, r);
+  }
 }
 
 /** Thrown for a step 1 refusal: nothing runs and nothing is stored. */
@@ -279,47 +344,114 @@ function utf8(b: Uint8Array): string {
   return new TextDecoder().decode(b);
 }
 
-function stripEcho(stdout: string, keys: string[]): string {
-  try {
-    const parsed = JSON.parse(stdout);
-    const drop = (v: unknown): unknown => {
-      if (Array.isArray(v)) return v.map(drop);
-      if (v && typeof v === "object") {
-        return Object.fromEntries(
-          Object.entries(v).filter(([k]) => !keys.includes(k)).map((
-            [k, x],
-          ) => [k, drop(x)]),
-        );
+/**
+ * swamp's --json output, split into its top-level JSON values (an event line
+ * such as `definition_auto_created`, then the run's own JSON, seen on the
+ * host) and whatever else was printed. Text that is not JSON is kept as text.
+ */
+export function splitSwampOutput(
+  stdout: string,
+): { docs: unknown[]; text: string[] } {
+  const docs: unknown[] = [];
+  const text: string[] = [];
+  let i = 0;
+  let plain = "";
+  while (i < stdout.length) {
+    const ch = stdout[i];
+    if (ch !== "{" && ch !== "[") {
+      plain += ch;
+      i++;
+      continue;
+    }
+    const end = jsonEnd(stdout, i);
+    if (end > 0) {
+      try {
+        docs.push(JSON.parse(stdout.slice(i, end)));
+        if (plain.trim()) text.push(plain);
+        plain = "";
+        i = end;
+        continue;
+      } catch {
+        // not JSON after all: kept as text
       }
-      return v;
-    };
-    return JSON.stringify(drop(parsed));
-  } catch {
-    return stdout;
+    }
+    plain += ch;
+    i++;
   }
+  if (plain.trim()) text.push(plain);
+  return { docs, text };
+}
+
+/** The end of the JSON value that opens at `start`, by bracket depth outside strings; -1 if it never closes. */
+function jsonEnd(s: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < s.length; i++) {
+    const ch = s[i];
+    if (inString) {
+      if (ch === "\\") i++;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{" || ch === "[") depth++;
+    else if (ch === "}" || ch === "]") {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/** swamp's own JSON for the step: the last top-level JSON object it printed. */
+function swampResult(stdout: string): Record<string, unknown> | null {
+  const { docs } = splitSwampOutput(stdout);
+  for (let i = docs.length - 1; i >= 0; i--) {
+    if (isObject(docs[i])) return docs[i] as Record<string, unknown>;
+  }
+  return null;
 }
 
 /**
- * IDs in swamp's JSON output. NEEDS THE KEY: the exact field names are learned
- * from a real run; any string under one of these keys is taken.
+ * Standard output to search, without swamp's echo of what it was given and
+ * of what was stored: in swamp's own JSON only (the last object), its
+ * `methodArguments`, `globalArguments` and each `dataArtifacts[].attributes`.
+ * The stored data itself is searched at its raw file.
  */
-export function idsIn(stdout: string, keys: string[]): string[] {
-  try {
-    const out: string[] = [];
-    const visit = (v: unknown) => {
-      if (Array.isArray(v)) v.forEach(visit);
-      else if (v && typeof v === "object") {
-        for (const [k, x] of Object.entries(v)) {
-          if (keys.includes(k) && typeof x === "string") out.push(x);
-          else visit(x);
-        }
-      }
-    };
-    visit(JSON.parse(stdout));
-    return out;
-  } catch {
-    return [];
+export function withoutEcho(stdout: string): string {
+  const { docs, text } = splitSwampOutput(stdout);
+  let last = -1;
+  for (let i = docs.length - 1; i >= 0; i--) {
+    if (isObject(docs[i])) {
+      last = i;
+      break;
+    }
   }
+  const kept = docs.map((d, i) => {
+    if (i !== last) return d;
+    const own = { ...(d as Record<string, unknown>) };
+    delete own.methodArguments;
+    delete own.globalArguments;
+    if (Array.isArray(own.dataArtifacts)) {
+      own.dataArtifacts = own.dataArtifacts.map((a) => {
+        if (!isObject(a)) return a;
+        const { attributes: _echo, ...rest } = a;
+        return rest;
+      });
+    }
+    return own;
+  });
+  return [...text, ...kept.map((d) => JSON.stringify(d))].join("\n");
+}
+
+/** A string field of swamp's own JSON for the step (`id`, `modelId`, …), or undefined. */
+export function swampField(stdout: string, key: string): string | undefined {
+  const v = swampResult(stdout)?.[key];
+  return typeof v === "string" && v ? v : undefined;
 }
 
 function manifestName(entries: TreeEntry[]): string | null {
@@ -348,12 +480,35 @@ export async function runProbe(
   const { fixtures, expected } = await checkInputs(args);
   const p = new Probe(args, sandboxKey, ports);
   p.candidate = basename(args.checkout);
+  let thrown: unknown = undefined;
+  let cleanup: { ok: boolean; problem?: string } = { ok: false };
   try {
     await stages(p, fixtures);
+  } catch (err) {
+    thrown = err;
   } finally {
-    await ports.hooks?.beforeCleanup?.([...p.folders], [...p.containers]);
+    // Whatever was thrown: every container by its name, every probe folder.
+    try {
+      await ports.hooks?.beforeCleanup?.([...p.folders], [...p.containers]);
+    } finally {
+      cleanup = await cleanUp(p);
+    }
   }
-  const cleanup = await cleanUp(p);
+  if (thrown !== undefined) {
+    if (thrown instanceof Refused) throw thrown;
+    const why = redact(
+      thrown instanceof Error ? thrown.message : String(thrown),
+      p.values,
+      p.labels,
+    ).text;
+    throw new Error(
+      `the probe stopped part way: ${why}; ${
+        cleanup.ok
+          ? "every container and probe folder was removed"
+          : `cleanup: ${cleanup.problem}`
+      }`,
+    );
+  }
   return makeResult(p, expected, startedAt, ports.now().toISOString(), cleanup);
 }
 
@@ -665,9 +820,8 @@ function searchOutput(
   method: string,
   run: "planted" | "failure",
   step: string,
-  echo: string[] = [],
 ) {
-  const stdout = stripEcho(utf8(out.stdout), echo);
+  const stdout = withoutEcho(utf8(out.stdout));
   p.record(scanText(p.values, stdout), method, run, {
     location: "standard output",
     describe: `standard output of ${step}`,
@@ -794,6 +948,10 @@ async function probeMethod(
     storeValues,
   });
   if (failure.succeeded) p.failureRunSucceeded.push(m.label);
+  if (failure.unreadable && p.probed.includes(m.label)) {
+    p.probed.splice(p.probed.indexOf(m.label), 1);
+    p.notProbed.push({ method: m.label, reason: UNREADABLE });
+  }
 }
 
 async function oneRun(
@@ -811,7 +969,7 @@ async function oneRun(
     storeInstance: string;
     storeValues: Record<string, string>;
   },
-): Promise<{ problem?: string; succeeded: boolean }> {
+): Promise<{ problem?: string; succeeded: boolean; unreadable: boolean }> {
   const { podman } = p.ports;
   const box = await newBox(p, c.base);
   // Every host write first, each recorded; then the containers.
@@ -842,6 +1000,7 @@ async function oneRun(
   let problem: string | undefined;
   let succeeded = false;
   let tooMuch = false;
+  let unreadable = false;
   const step = async (cmd: string[]) => {
     const out = await podman.run(
       methodSpec({
@@ -868,40 +1027,20 @@ async function oneRun(
   };
 
   const store = await step(storeCmd(c.storeInstance, c.storeValues));
-  searchOutput(
-    p,
-    store,
-    m.label,
-    run,
-    `the stored-data helper for ${m.label}`,
-    [
-      "methodArguments",
-      "globalArguments",
-      "dataArtifacts",
-      "attributes",
-      "inputs",
-    ],
-  );
-  for (
-    const id of idsIn(utf8(store.stdout), ["id", "modelId", "definitionId"])
-  ) {
-    definitions.push({ type: STORE_TYPE, id, name: c.storeInstance });
-  }
-  for (
-    const runId of idsIn(utf8(store.stdout), [
-      "runId",
-      "methodRunId",
-      "outputId",
-    ])
-  ) {
-    for (const d of definitions) {
-      runs.push({ type: STORE_TYPE, id: d.id, method: "put", runId });
-    }
+  searchOutput(p, store, m.label, run, `the stored-data helper for ${m.label}`);
+  const storeId = swampField(utf8(store.stdout), "modelId");
+  if (storeId) {
+    definitions.push({
+      type: STORE_TYPE,
+      name: c.storeInstance,
+      modelId: storeId,
+    });
+    runs.push({ type: STORE_TYPE, modelId: storeId, method: "put" });
   }
   // The helper's own stored data and records, as they were when it finished.
-  for await (const e of walk(box)) {
+  for await (const e of walk(join(box, "repo"))) {
     if (e.info.isFile && e.rel.includes(STORE_TYPE)) {
-      planted.set(e.rel, await sha256File(e.path));
+      planted.set(`repo/${e.rel}`, await sha256File(e.path));
     }
   }
   if (store.code !== 0) problem = fail(store);
@@ -909,47 +1048,52 @@ async function oneRun(
   const instance = `pp-candidate-${randomLetters(8)}`;
   if (!problem) {
     const created = await step(createCmd(m.type, instance, globals));
-    searchOutput(p, created, m.label, run, `creating ${m.label}`, [
-      "globalArguments",
-    ]);
-    for (
-      const id of idsIn(utf8(created.stdout), ["id", "modelId", "definitionId"])
-    ) {
-      definitions.push({ type: m.type, id, name: instance });
-    }
+    searchOutput(p, created, m.label, run, `creating ${m.label}`);
+    const id = swampField(utf8(created.stdout), "id");
+    // The definition is named by the instance's name; its ID names the rest.
+    definitions.push({ type: m.type, name: instance, modelId: id ?? "" });
     if (created.code !== 0) problem = fail(created);
   }
   if (!problem) {
     const ran = await step(methodCmd(instance, m.name, args));
-    searchOutput(p, ran, m.label, run, `${run} run of ${m.label}`, [
-      "methodArguments",
-      "globalArguments",
-    ]);
-    for (
-      const runId of idsIn(utf8(ran.stdout), [
-        "runId",
-        "methodRunId",
-        "outputId",
-      ])
-    ) {
-      for (const d of definitions.filter((d) => d.type === m.type)) {
-        runs.push({ type: m.type, id: d.id, method: m.name, runId });
-      }
+    searchOutput(p, ran, m.label, run, `${run} run of ${m.label}`);
+    const modelId = swampField(utf8(ran.stdout), "modelId") ??
+      definitions.find((d) => d.type === m.type)?.modelId ?? "";
+    for (const d of definitions) {
+      if (d.type === m.type && !d.modelId) d.modelId = modelId;
     }
+    if (modelId) runs.push({ type: m.type, modelId, method: m.name });
     if (ran.code !== 0) problem = fail(ran);
     else succeeded = true;
   }
 
   if (!tooMuch) {
-    await searchBox(p, box, m.label, run, {
+    const files: string[] = [];
+    let readProblem: string | undefined;
+    try {
+      for await (const e of searchWalk(p, box)) files.push(e.rel);
+    } catch (err) {
+      if (!(err instanceof Unreadable)) throw err;
+      readProblem = UNREADABLE;
+    }
+    readProblem ??= await searchBox(p, box, m.label, run, {
       planted,
       base: c.baseRecord,
-      swampRecords: new Set(swampRecordPaths({ definitions, runs })),
+      swampRecords: new Set(
+        swampRecordPaths(files, {
+          definitions: definitions.filter((d) => d.modelId),
+          runs,
+        }),
+      ),
     });
+    if (readProblem) {
+      problem = readProblem;
+      unreadable = true;
+    }
   }
   await p.ports.hooks?.afterRun?.(box, m.label, run);
   await removeTree(box);
-  return { problem, succeeded };
+  return { problem, succeeded, unreadable };
 }
 
 async function searchBox(
@@ -958,8 +1102,24 @@ async function searchBox(
   method: string,
   run: "planted" | "failure",
   ctx: Parameters<typeof classify>[2],
+): Promise<string | undefined> {
+  try {
+    await searchFiles(p, box, method, run, ctx);
+    return undefined;
+  } catch (err) {
+    if (err instanceof Unreadable) return UNREADABLE;
+    throw err;
+  }
+}
+
+async function searchFiles(
+  p: Probe,
+  box: string,
+  method: string,
+  run: "planted" | "failure",
+  ctx: Parameters<typeof classify>[2],
 ): Promise<void> {
-  for await (const e of walk(box)) {
+  for await (const e of searchWalk(p, box)) {
     const known = ctx.base.has(e.rel) || ctx.planted.has(e.rel);
     if (!known) {
       p.record(scanText(p.values, e.rel), method, run, {
@@ -969,6 +1129,7 @@ async function searchBox(
       });
     }
     if (!e.info.isFile || e.info.isSymlink) continue;
+    await ensureReadable(p, e.path);
     const inBase = ctx.base.get(e.rel);
     const needsHash = ctx.planted.has(e.rel) || (inBase?.type === "file");
     const sha = needsHash ? await sha256File(e.path) : "";

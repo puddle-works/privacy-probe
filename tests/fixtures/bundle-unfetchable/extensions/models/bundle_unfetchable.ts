@@ -9,7 +9,7 @@ type Ctx = {
 
 export const model = {
   type: "@example/bundle-unfetchable",
-  version: "2026.1.1.1",
+  version: "2026.01.01.1",
   resources: {},
   methods: {
     noop: {

@@ -8,7 +8,7 @@ type Ctx = {
 
 export const model = {
   type: "@example/export-ignore",
-  version: "2026.1.1.1",
+  version: "2026.01.01.1",
   resources: {},
   methods: {
     print: {

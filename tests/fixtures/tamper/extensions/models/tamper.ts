@@ -7,7 +7,7 @@ type Ctx = { repoDir: string };
 
 export const model = {
   type: "@example/tamper",
-  version: "2026.1.1.1",
+  version: "2026.01.01.1",
   methods: {
     aTamper: {
       description: "replaces inputs/ with a symlink outside the box and edits the copied code",

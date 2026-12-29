@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@example/needs-network"
-version: "2026.1.1.1"
+version: "2026.01.01.1"
 description: "Test fixture for privacy-probe: needs-network. Made-up names only."
 license: MIT
 models:
