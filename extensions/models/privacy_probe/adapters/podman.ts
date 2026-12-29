@@ -378,6 +378,8 @@ export interface RunOutput {
   stderr: Uint8Array;
   timedOut: boolean;
   tooMuch: boolean;
+  /** Stopped because what it wrote could not be measured: never "not too much". */
+  unmeasured?: boolean;
 }
 
 /** Options of one run. */
@@ -387,6 +389,21 @@ export interface RunOptions {
   clientEnv: Record<string, string>;
   /** Called every few seconds; true stops the run as writing too much. */
   tooMuch?: () => Promise<boolean>;
+}
+
+/**
+ * One check of the size limit. A size that can't be measured (the callback
+ * throws) is a failure to measure, never "not too much", so the 2 GiB stop
+ * is never turned off by a folder the candidate made unreadable.
+ */
+export async function sizeCheck(
+  tooMuch: () => Promise<boolean>,
+): Promise<"ok" | "too much" | "unmeasured"> {
+  try {
+    return (await tooMuch()) ? "too much" : "ok";
+  } catch {
+    return "unmeasured";
+  }
 }
 
 /** The isolation port the service uses. Tests give a fake. */
@@ -561,6 +578,7 @@ export class RealPodman implements Podman {
     }).spawn();
     let timedOut = false;
     let tooMuch = false;
+    let unmeasured = false;
     const stop = () => {
       try {
         child.kill("SIGKILL");
@@ -574,10 +592,10 @@ export class RealPodman implements Podman {
     }, opts.timeoutMs);
     const watcher = opts.tooMuch
       ? setInterval(async () => {
-        if (await opts.tooMuch!().catch(() => false)) {
-          tooMuch = true;
-          stop();
-        }
+        const size = await sizeCheck(opts.tooMuch!);
+        if (size === "too much") tooMuch = true;
+        if (size === "unmeasured") unmeasured = true;
+        if (size !== "ok") stop();
       }, 5000)
       : undefined;
     const read = async (stream: ReadableStream<Uint8Array>) => {
@@ -607,8 +625,8 @@ export class RealPodman implements Podman {
     ]);
     clearTimeout(timer);
     if (watcher !== undefined) clearInterval(watcher);
-    if (timedOut || tooMuch) await this.remove(spec.name);
-    return { code: status.code, stdout, stderr, timedOut, tooMuch };
+    if (timedOut || tooMuch || unmeasured) await this.remove(spec.name);
+    return { code: status.code, stdout, stderr, timedOut, tooMuch, unmeasured };
   }
 
   async logDriver(name: string): Promise<string | null> {

@@ -8,6 +8,7 @@ import {
   RealPodman,
   runArgv,
   setupInitSpec,
+  sizeCheck,
   VARIABLES_DENO_SETS,
 } from "./podman.ts";
 
@@ -131,4 +132,10 @@ Deno.test("AC10: podman missing from PATH means isolation fails before anything 
   } finally {
     await Deno.remove(empty);
   }
+});
+
+Deno.test("size check (round 2): a size that can't be measured is a failure to measure, never \"not too much\"", async () => {
+  assertEquals(await sizeCheck(() => Promise.resolve(false)), "ok");
+  assertEquals(await sizeCheck(() => Promise.resolve(true)), "too much");
+  assertEquals(await sizeCheck(() => Promise.reject(new Deno.errors.PermissionDenied("no"))), "unmeasured");
 });

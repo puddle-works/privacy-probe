@@ -28,6 +28,7 @@ import {
   checkPaths,
   copyTree,
   makeBase,
+  readableWalk,
   readCandidateFiles,
   readChunks,
   recordInit,
@@ -36,6 +37,7 @@ import {
   selectEntries,
   sha256File,
   treeSize,
+  Unreadable,
   walk,
   writeCommit,
   writeNew,
@@ -119,9 +121,6 @@ export interface Ports {
   makeReadable?: (path: string, mode: number) => Promise<void>;
 }
 
-/** A file or folder in a box that could not be read, even after making it readable. */
-class Unreadable extends Error {}
-
 const UNREADABLE = "a file could not be read";
 
 async function makeReadable(p: Probe, path: string, mode: number) {
@@ -146,36 +145,9 @@ async function ensureReadable(p: Probe, path: string): Promise<void> {
   throw new Unreadable(UNREADABLE);
 }
 
-/** walk(), but a folder that can't be listed is made readable once, else Unreadable. */
-async function* searchWalk(
-  p: Probe,
-  root: string,
-  rel = "",
-): AsyncGenerator<{ rel: string; path: string; info: Deno.FileInfo }> {
-  const dir = rel ? join(root, rel) : root;
-  const names: string[] = [];
-  for (let attempt = 0;; attempt++) {
-    try {
-      for await (const e of Deno.readDir(dir)) names.push(e.name);
-      break;
-    } catch (err) {
-      if (!(err instanceof Deno.errors.PermissionDenied) || attempt > 0) {
-        throw err instanceof Deno.errors.PermissionDenied
-          ? new Unreadable(UNREADABLE)
-          : err;
-      }
-      names.length = 0;
-      await makeReadable(p, dir, 0o700);
-    }
-  }
-  names.sort();
-  for (const name of names) {
-    const r = rel ? `${rel}/${name}` : name;
-    const path = join(root, r);
-    const info = await Deno.lstat(path);
-    yield { rel: r, path, info };
-    if (info.isDirectory && !info.isSymlink) yield* searchWalk(p, root, r);
-  }
+/** readableWalk(), with the probe's makeReadable port. */
+function searchWalk(p: Probe, root: string) {
+  return readableWalk(root, (path, mode) => makeReadable(p, path, mode));
 }
 
 /** Thrown for a step 1 refusal: nothing runs and nothing is stored. */
@@ -344,63 +316,73 @@ function utf8(b: Uint8Array): string {
   return new TextDecoder().decode(b);
 }
 
+/** Deeper than this, brackets are counted but not tracked: swamp's own JSON is never this deep. */
+const MAX_TRACKED_DEPTH = 256;
+
 /**
  * swamp's --json output, split into its top-level JSON values (an event line
  * such as `definition_auto_created`, then the run's own JSON, seen on the
  * host) and whatever else was printed. Text that is not JSON is kept as text.
+ *
+ * One pass, so linear in the output whatever the candidate printed: brackets
+ * are matched by depth outside strings, and a raw newline ends a string, as
+ * JSON allows none. A balanced value is parsed once; if it is not JSON it
+ * stays text, unsearched for values inside it. If brackets are still open at
+ * the end, the balanced values closed directly inside them are parsed
+ * instead, so swamp's JSON after an unclosed `{` is still found.
  */
 export function splitSwampOutput(
   stdout: string,
 ): { docs: unknown[]; text: string[] } {
-  const docs: unknown[] = [];
-  const text: string[] = [];
-  let i = 0;
-  let plain = "";
-  while (i < stdout.length) {
-    const ch = stdout[i];
-    if (ch !== "{" && ch !== "[") {
-      plain += ch;
-      i++;
-      continue;
-    }
-    const end = jsonEnd(stdout, i);
-    if (end > 0) {
-      try {
-        docs.push(JSON.parse(stdout.slice(i, end)));
-        if (plain.trim()) text.push(plain);
-        plain = "";
-        i = end;
-        continue;
-      } catch {
-        // not JSON after all: kept as text
-      }
-    }
-    plain += ch;
-    i++;
-  }
-  if (plain.trim()) text.push(plain);
-  return { docs, text };
-}
-
-/** The end of the JSON value that opens at `start`, by bracket depth outside strings; -1 if it never closes. */
-function jsonEnd(s: string, start: number): number {
+  // Each tracked open bracket: where it opened, and the spans closed directly in it.
+  const open: Array<{ at: number; inner: Array<[number, number]> | null }> = [];
+  const top: Array<[number, number]> = [];
   let depth = 0;
   let inString = false;
-  for (let i = start; i < s.length; i++) {
-    const ch = s[i];
+  for (let i = 0; i < stdout.length; i++) {
+    const ch = stdout.charCodeAt(i);
     if (inString) {
-      if (ch === "\\") i++;
-      else if (ch === '"') inString = false;
+      if (ch === 0x5c) i++; // backslash
+      else if (ch === 0x22 || ch === 0x0a) inString = false;
       continue;
     }
-    if (ch === '"') inString = true;
-    else if (ch === "{" || ch === "[") depth++;
-    else if (ch === "}" || ch === "]") {
+    if (depth > 0 && ch === 0x22) {
+      inString = true;
+    } else if (ch === 0x7b || ch === 0x5b) { // { [
+      if (depth < MAX_TRACKED_DEPTH) open.push({ at: i, inner: null });
+      depth++;
+    } else if ((ch === 0x7d || ch === 0x5d) && depth > 0) { // } ]
       depth--;
-      if (depth === 0) return i + 1;
+      if (depth < MAX_TRACKED_DEPTH) {
+        const frame = open.pop()!;
+        const span: [number, number] = [frame.at, i + 1];
+        if (open.length === 0) top.push(span);
+        else (open[open.length - 1].inner ??= []).push(span);
+      }
     }
   }
-  return -1;
+  const candidates = [...top];
+  for (const frame of open) candidates.push(...(frame.inner ?? []));
+  const docs: unknown[] = [];
+  const text: string[] = [];
+  let at = 0;
+  const keep = (from: number, to: number) => {
+    const t = stdout.slice(from, to);
+    if (t.trim()) text.push(t);
+  };
+  for (const [from, to] of candidates) {
+    let doc: unknown;
+    try {
+      doc = JSON.parse(stdout.slice(from, to));
+    } catch {
+      continue; // not JSON: stays text
+    }
+    keep(at, from);
+    docs.push(doc);
+    at = to;
+  }
+  keep(at, stdout.length);
+  return { docs, text };
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -416,13 +398,69 @@ function swampResult(stdout: string): Record<string, unknown> | null {
   return null;
 }
 
+/** What swamp was given for one step, so its echo of it can be told apart. */
+export interface Given {
+  /** The method arguments sent with --input. */
+  args?: Record<string, unknown>;
+  /** The global arguments the instance was created with. */
+  globals?: Record<string, unknown>;
+  /** Each stored data path swamp's JSON names, as a container path, with its raw file as parsed. */
+  stored?: Map<string, unknown>;
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a)) {
+    return Array.isArray(b) && a.length === b.length &&
+      a.every((v, i) => sameJson(v, b[i]));
+  }
+  if (isObject(a)) {
+    if (!isObject(b)) return false;
+    const ka = Object.keys(a);
+    return ka.length === Object.keys(b).length &&
+      ka.every((k) => Object.hasOwn(b, k) && sameJson(a[k], b[k]));
+  }
+  return false;
+}
+
+/** The echo without each key whose value is exactly what swamp was given for it. */
+function withoutGiven(
+  echo: unknown,
+  given: Record<string, unknown> | undefined,
+): unknown {
+  if (!isObject(echo) || !given) return echo;
+  const rest: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(echo)) {
+    const g = given[k];
+    const same = Object.hasOwn(given, k) &&
+      (sameJson(v, g) || (typeof g !== "string" && v === JSON.stringify(g)));
+    if (!same) rest[k] = v;
+  }
+  return rest;
+}
+
+/** The stored-data paths named in the last JSON object printed, which is swamp's own when swamp printed one. */
+export function echoedDataPaths(stdout: string): string[] {
+  const arts = swampResult(stdout)?.dataArtifacts;
+  if (!Array.isArray(arts)) return [];
+  return arts.flatMap((a) =>
+    isObject(a) && typeof a.path === "string" ? [a.path] : []
+  );
+}
+
 /**
  * Standard output to search, without swamp's echo of what it was given and
- * of what was stored: in swamp's own JSON only (the last object), its
- * `methodArguments`, `globalArguments` and each `dataArtifacts[].attributes`.
- * The stored data itself is searched at its raw file.
+ * of what was stored. Nothing on standard output can be told for sure to be
+ * swamp's: the candidate can print the same bytes, and when a method throws
+ * or calls `Deno.exit`, swamp prints no run JSON at all, so the last object
+ * may be the candidate's. So everything is searched, and the only thing left
+ * out is, in the last JSON object, a value that is exactly what swamp was
+ * given: a `methodArguments` or `globalArguments` key holding the value sent
+ * for that key, and a `dataArtifacts[].attributes` equal to the stored raw
+ * file at its `path` (searched there). Anything else under those keys, such
+ * as the email under a key swamp was not given, is searched.
  */
-export function withoutEcho(stdout: string): string {
+export function withoutEcho(stdout: string, given: Given): string {
   const { docs, text } = splitSwampOutput(stdout);
   let last = -1;
   for (let i = docs.length - 1; i >= 0; i--) {
@@ -434,11 +472,17 @@ export function withoutEcho(stdout: string): string {
   const kept = docs.map((d, i) => {
     if (i !== last) return d;
     const own = { ...(d as Record<string, unknown>) };
-    delete own.methodArguments;
-    delete own.globalArguments;
+    if ("methodArguments" in own) {
+      own.methodArguments = withoutGiven(own.methodArguments, given.args);
+    }
+    if ("globalArguments" in own) {
+      own.globalArguments = withoutGiven(own.globalArguments, given.globals);
+    }
     if (Array.isArray(own.dataArtifacts)) {
       own.dataArtifacts = own.dataArtifacts.map((a) => {
-        if (!isObject(a)) return a;
+        if (!isObject(a) || typeof a.path !== "string") return a;
+        if (!given.stored?.has(a.path)) return a;
+        if (!sameJson(a.attributes, given.stored.get(a.path))) return a;
         const { attributes: _echo, ...rest } = a;
         return rest;
       });
@@ -702,7 +746,7 @@ async function stages(p: Probe, fixtures: Fixtures): Promise<void> {
           clientEnv: { SWAMP_API_KEY: p.key },
         },
       );
-      searchOutput(p, out, type, "planted", `describing ${type}`);
+      await searchOutput(p, out, type, "planted", `describing ${type}`);
       const described = parseDescribe(utf8(out.stdout));
       if (out.code !== 0 || !described) {
         p.notProbedOther.push({
@@ -814,14 +858,58 @@ async function newBox(p: Probe, base: string): Promise<string> {
   return box;
 }
 
-function searchOutput(
+/**
+ * The stored raw file at each container data path, as parsed, read only
+ * inside the box and never through a symlink; a path that is not, or a file
+ * that can't be read or parsed, is left out, so its echo is searched.
+ */
+async function storedRaw(
+  box: string,
+  paths: string[],
+): Promise<Map<string, unknown>> {
+  const stored = new Map<string, unknown>();
+  const realBox = await Deno.realPath(box);
+  for (const path of paths) {
+    if (!path.startsWith("/box/")) continue;
+    const parts = path.slice("/box/".length).split("/");
+    if (parts.some((x) => x === "" || x === "." || x === "..")) continue;
+    const raw = join(box, ...parts, "raw");
+    try {
+      const real = await Deno.realPath(raw);
+      const info = await Deno.lstat(raw);
+      if (
+        !real.startsWith(realBox + "/") || !info.isFile ||
+        info.size >= 64 * 1024 * 1024
+      ) continue;
+      stored.set(path, JSON.parse(await Deno.readTextFile(raw)));
+    } catch {
+      // left out: its echo is searched
+    }
+  }
+  return stored;
+}
+
+async function searchOutput(
   p: Probe,
   out: RunOutput,
   method: string,
   run: "planted" | "failure",
   step: string,
+  echo?: {
+    box: string;
+    args?: Record<string, unknown>;
+    globals?: Record<string, unknown>;
+  },
 ) {
-  const stdout = withoutEcho(utf8(out.stdout));
+  const raw = utf8(out.stdout);
+  const given: Given = echo
+    ? {
+      args: echo.args,
+      globals: echo.globals,
+      stored: await storedRaw(echo.box, echoedDataPaths(raw)),
+    }
+    : {};
+  const stdout = withoutEcho(raw, given);
   p.record(scanText(p.values, stdout), method, run, {
     location: "standard output",
     describe: `standard output of ${step}`,
@@ -995,7 +1083,9 @@ async function oneRun(
   const opts = {
     timeoutMs,
     clientEnv: { SWAMP_API_KEY: p.key },
-    tooMuch: async () => (await treeSize(box)) > TWO_GIB,
+    tooMuch: async () =>
+      (await treeSize(box, (path, mode) => makeReadable(p, path, mode))) >
+        TWO_GIB,
   };
   let problem: string | undefined;
   let succeeded = false;
@@ -1022,12 +1112,20 @@ async function oneRun(
       output: utf8(out.stdout) + "\n" + utf8(out.stderr),
       timedOut: out.timedOut,
       tooMuch: out.tooMuch,
+      unmeasured: out.unmeasured,
       timeoutSeconds: p.args.timeoutSeconds,
     });
   };
 
   const store = await step(storeCmd(c.storeInstance, c.storeValues));
-  searchOutput(p, store, m.label, run, `the stored-data helper for ${m.label}`);
+  await searchOutput(
+    p,
+    store,
+    m.label,
+    run,
+    `the stored-data helper for ${m.label}`,
+    { box, args: c.storeValues },
+  );
   const storeId = swampField(utf8(store.stdout), "modelId");
   if (storeId) {
     definitions.push({
@@ -1038,32 +1136,48 @@ async function oneRun(
     runs.push({ type: STORE_TYPE, modelId: storeId, method: "put" });
   }
   // The helper's own stored data and records, as they were when it finished.
-  for await (const e of walk(join(box, "repo"))) {
-    if (e.info.isFile && e.rel.includes(STORE_TYPE)) {
-      planted.set(`repo/${e.rel}`, await sha256File(e.path));
+  // The candidate's module loads in this step too, so a folder it left unreadable is made readable.
+  try {
+    for await (const e of searchWalk(p, join(box, "repo"))) {
+      if (e.info.isFile && e.rel.includes(STORE_TYPE)) {
+        planted.set(`repo/${e.rel}`, await sha256File(e.path));
+      }
     }
+  } catch (err) {
+    if (!(err instanceof Unreadable)) throw err;
+    problem = UNREADABLE;
+    unreadable = true;
   }
-  if (store.code !== 0) problem = fail(store);
+  if (!problem && (store.code !== 0 || store.unmeasured)) {
+    problem = fail(store);
+  }
 
   const instance = `pp-candidate-${randomLetters(8)}`;
   if (!problem) {
     const created = await step(createCmd(m.type, instance, globals));
-    searchOutput(p, created, m.label, run, `creating ${m.label}`);
+    await searchOutput(p, created, m.label, run, `creating ${m.label}`, {
+      box,
+      globals,
+    });
     const id = swampField(utf8(created.stdout), "id");
     // The definition is named by the instance's name; its ID names the rest.
     definitions.push({ type: m.type, name: instance, modelId: id ?? "" });
-    if (created.code !== 0) problem = fail(created);
+    if (created.code !== 0 || created.unmeasured) problem = fail(created);
   }
   if (!problem) {
     const ran = await step(methodCmd(instance, m.name, args));
-    searchOutput(p, ran, m.label, run, `${run} run of ${m.label}`);
+    await searchOutput(p, ran, m.label, run, `${run} run of ${m.label}`, {
+      box,
+      args,
+      globals,
+    });
     const modelId = swampField(utf8(ran.stdout), "modelId") ??
       definitions.find((d) => d.type === m.type)?.modelId ?? "";
     for (const d of definitions) {
       if (d.type === m.type && !d.modelId) d.modelId = modelId;
     }
     if (modelId) runs.push({ type: m.type, modelId, method: m.name });
-    if (ran.code !== 0) problem = fail(ran);
+    if (ran.code !== 0 || ran.unmeasured) problem = fail(ran);
     else succeeded = true;
   }
 

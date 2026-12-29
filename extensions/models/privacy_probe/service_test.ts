@@ -9,8 +9,8 @@
  */
 import { assert, assertEquals, assertFalse, assertRejects } from "jsr:@std/assert@1.0.19";
 import { join } from "jsr:@std/path@1.1.4";
-import type { ContainerSpec, Platform, Podman, RunOptions, RunOutput } from "./adapters/podman.ts";
-import { guardResult, type Ports, Refused, runProbe } from "./service.ts";
+import { type ContainerSpec, type Platform, type Podman, type RunOptions, type RunOutput, sizeCheck } from "./adapters/podman.ts";
+import { guardResult, type Ports, Refused, runProbe, splitSwampOutput, withoutEcho } from "./service.ts";
 import type { Marker } from "./domain/markers.ts";
 import { answerTexts } from "./domain/answer.ts";
 import { ResultSchema } from "./domain/result.ts";
@@ -150,6 +150,8 @@ class FakePodman implements Podman {
       selfCheck?: Handler;
       describe?: Record<string, unknown | null>;
       method?: Record<string, Handler>;
+      /** Runs podman's own size check once, after each method run's handler. */
+      sizeCheck?: boolean;
     },
   ) {}
   check() {
@@ -168,7 +170,7 @@ class FakePodman implements Podman {
     this.removed.push(name);
     return Promise.resolve(null);
   }
-  async run(spec: ContainerSpec, _image: string, _opts: RunOptions): Promise<RunOutput> {
+  async run(spec: ContainerSpec, _image: string, opts: RunOptions): Promise<RunOutput> {
     this.runs.push(spec);
     const host = (container: string) => {
       const m = [...spec.mounts].sort((a, b) => b.container.length - a.container.length)
@@ -235,6 +237,11 @@ class FakePodman implements Podman {
       const type = await typeOfInstance(repo, name);
       const globals = await globalsOfInstance(repo, type, name);
       r = await this.behave.method?.[method]?.(ctx);
+      if (this.behave.sizeCheck && opts.tooMuch) {
+        const size = await sizeCheck(opts.tooMuch);
+        if (size === "unmeasured") r = { ...(r ?? {}), code: 137, unmeasured: true };
+        if (size === "too much") r = { ...(r ?? {}), code: 137, tooMuch: true };
+      }
       const failed = (r?.code ?? 0) !== 0;
       await writeSwampRecords(repo, type, name, CANDIDATE_ID, method, { globals, error: failed ? dec.decode(r?.stderr ?? new Uint8Array()) : undefined });
       const artifacts = await storedArtifacts(repo, type, CANDIDATE_ID);
@@ -824,4 +831,188 @@ Deno.test("AC11: the result guard refuses any marker or the key, in any form", (
   }
   assert(threw);
   void dec;
+});
+
+Deno.test("unreadable folders (fake, round 2): a mode-0400 folder can be listed but not entered: made enterable and searched", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { hide: EMAIL_ARGS }) },
+      method: {
+        hide: async (x) => {
+          const repo = x.host("/box/repo");
+          await Deno.mkdir(join(repo, "listable"));
+          await Deno.writeTextFile(join(repo, "listable/inner.txt"), String(x.input().contact));
+          await Deno.chmod(join(repo, "listable"), 0o400);
+        },
+      },
+    });
+    const p = ports(f);
+    const r = await runProbe(args(c), KEY, p);
+    assertEquals(r.leaks.filter((l) => l.location === "file").map((l) => l.path), ["repo/listable/inner.txt"]);
+    assertEquals(r.probed, ["hide"]);
+    await gone(p.tempRoots);
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("unreadable folders (fake, round 2): a mode-0400 folder that stays so → that method not probed, never clean; the others still probed", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { hide: {}, other: {} }) },
+      method: {
+        hide: async (x) => {
+          const repo = x.host("/box/repo");
+          await Deno.mkdir(join(repo, "listable"));
+          await Deno.writeTextFile(join(repo, "listable/inner.txt"), "x");
+          await Deno.chmod(join(repo, "listable"), 0o400);
+        },
+      },
+    });
+    // A chmod that changes nothing stands in for a folder the host can't make enterable.
+    const p = { ...ports(f), makeReadable: () => Promise.resolve() };
+    const r = await runProbe(args(c), KEY, p);
+    assertEquals(r.notProbed, [{ method: "hide", reason: "a file could not be read" }]);
+    assertEquals(r.probed, ["other"]);
+    assertEquals(r.verdict, "incomplete");
+    await gone(p.tempRoots);
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+/** What a candidate prints to standard output under the keys swamp uses for its echo. */
+function lookalike(email: unknown): string {
+  return JSON.stringify({
+    methodArguments: { note: email },
+    globalArguments: { note: email },
+    dataArtifacts: [{ name: "x", path: "/box/repo/x", attributes: { note: email } }],
+  }) + "\n";
+}
+
+Deno.test("echo (fake, round 2): the email printed under swamp's echo keys, then a throw → found in standard output", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { loud: EMAIL_ARGS }) },
+      // As real swamp does when a method throws: no run JSON on standard output, the error on standard error.
+      method: { loud: (x) => ({ code: 1, stdout: enc.encode(lookalike(x.input().contact)), stderr: enc.encode('{\n  "error": "boom",\n  "code": "method_execution_failed"\n}\n') }) },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    const out = r.leaks.filter((l) => l.run === "planted" && l.location === "standard output");
+    assert(out.some((l) => l.kind === "email address" && l.route === "argument"), JSON.stringify(r.leaks));
+    assertEquals(r.verdict, "leaks found");
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("echo (fake, round 2): the email printed under swamp's echo keys, then Deno.exit(0) → found in standard output", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { loud: EMAIL_ARGS }) },
+      // As real swamp does when the method calls Deno.exit(0): code 0 and no run JSON.
+      method: { loud: (x) => ({ code: 0, stdout: enc.encode(lookalike(x.input().contact)) }) },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    const out = r.leaks.filter((l) => l.run === "planted" && l.location === "standard output");
+    assert(out.some((l) => l.kind === "email address" && l.route === "argument"), JSON.stringify(r.leaks));
+    assertEquals(r.verdict, "leaks found");
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("withoutEcho (round 2): only values swamp was given, matched exactly by key, are dropped", () => {
+  const v = "qwertyzxcv@example.test";
+  const swampJson = JSON.stringify({
+    modelId: "m",
+    methodArguments: { contact: v, other: `again ${v}` },
+    globalArguments: { owner: v, region: v },
+    dataArtifacts: [
+      { name: "person", path: "/box/repo/.swamp/data/t/m/person/1", attributes: { contact: v } },
+      { name: "made", path: "/box/repo/.swamp/data/t/m/made/1", attributes: { contact: `${v}!` } },
+    ],
+  }, null, 2);
+  const out = withoutEcho(`${swampJson}\n`, {
+    args: { contact: v },
+    globals: { owner: v },
+    stored: new Map([["/box/repo/.swamp/data/t/m/person/1", { contact: v }], ["/box/repo/.swamp/data/t/m/made/1", { contact: v }]]),
+  });
+  assertEquals(out.split(v).length - 1, 3, out);
+  assert(out.includes(`again ${v}`));
+  assert(out.includes(`"region":"${v}"`));
+  assert(out.includes(`${v}!`));
+  assert(out.includes('"modelId":"m"'));
+  // Nothing given: nothing dropped.
+  assertEquals(withoutEcho(`${swampJson}\n`, {}).split(v).length - 1, 6);
+});
+
+Deno.test("splitSwampOutput (round 2): linear, so 64 MiB of an unclosed { finishes in a few seconds", () => {
+  for (const ch of ["{", "[", '{"a":', '["'] as const) {
+    const s = ch.repeat(Math.ceil(64 * 1024 * 1024 / ch.length));
+    const t0 = performance.now();
+    const { docs, text } = splitSwampOutput(s);
+    const ms = performance.now() - t0;
+    assertEquals(docs, []);
+    assertEquals(text.join("").length, s.length);
+    assert(ms < 5000, `${ch}: ${Math.round(ms)} ms`);
+  }
+  // Balanced but not JSON, nested deep: still linear.
+  const deep = "{x".repeat(4 * 1024 * 1024) + "}".repeat(4 * 1024 * 1024);
+  const t0 = performance.now();
+  splitSwampOutput(deep);
+  assert(performance.now() - t0 < 5000);
+});
+
+Deno.test("splitSwampOutput (round 2): swamp's JSON after an unclosed { or a broken string is still found", () => {
+  const run = JSON.stringify({ modelId: "m", status: "succeeded" }, null, 2);
+  for (const before of ['{ never closed\n', '{"a": "broken\n', '[1, 2\n{"half":\n', 'plain text\n']) {
+    const { docs } = splitSwampOutput(`${before}${run}\n`);
+    assertEquals(docs.at(-1), { modelId: "m", status: "succeeded" }, JSON.stringify(before));
+  }
+  const event = '{"event":"definition_auto_created"}';
+  assertEquals(splitSwampOutput(`${event}\n${run}\n`).docs, [{ event: "definition_auto_created" }, { modelId: "m", status: "succeeded" }]);
+});
+
+Deno.test("size (fake, round 2): a mode-000 folder is made readable to measure; one that can't be measured stops that run, not probed", async () => {
+  const c = await candidate();
+  try {
+    const hide = async (x: Ctx) => {
+      const repo = x.host("/box/repo");
+      await Deno.mkdir(join(repo, "sealed"));
+      await Deno.writeTextFile(join(repo, "sealed/inner.txt"), "x");
+      await Deno.chmod(join(repo, "sealed"), 0o000);
+    };
+    const describe = { "@example/one": describeOf("@example/one", { hide: {}, other: {} }) };
+    {
+      const f = new FakePodman({ sizeCheck: true, describe, method: { hide } });
+      const r = await runProbe(args(c), KEY, ports(f));
+      assertEquals(r.probed, ["hide", "other"]);
+      assertEquals(r.notProbed, []);
+    }
+    {
+      // The size check can't open the folder; the candidate opens it again before the search.
+      const f = new FakePodman({
+        sizeCheck: true,
+        describe,
+        method: { hide },
+      });
+      let calls = 0;
+      const p = {
+        ...ports(f),
+        makeReadable: (path: string, mode: number) => calls++ === 0 ? Promise.resolve() : Deno.chmod(path, mode),
+      };
+      const r = await runProbe(args(c), KEY, p);
+      assertEquals(r.notProbed, [{ method: "hide", reason: "what it wrote could not be measured" }]);
+      assertEquals(r.probed, ["other"]);
+      assertEquals(r.verdict, "incomplete");
+      await gone(p.tempRoots);
+    }
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
 });

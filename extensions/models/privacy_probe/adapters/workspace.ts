@@ -226,6 +226,63 @@ export async function* walk(root: string, rel = ""): AsyncGenerator<WalkEntry> {
   }
 }
 
+/** A file or folder that could not be read, even after making it readable. */
+export class Unreadable extends Error {}
+
+/** Makes a file or folder readable; failing is reported by the read that follows. */
+export type MakeReadable = (path: string, mode: number) => Promise<void>;
+
+const chmod: MakeReadable = (path, mode) => Deno.chmod(path, mode);
+
+/** One folder's entries, by lstat, sorted; an entry gone meanwhile is left out. */
+async function listFolder(root: string, rel: string): Promise<WalkEntry[]> {
+  const dir = rel ? join(root, rel) : root;
+  const names: string[] = [];
+  for await (const e of Deno.readDir(dir)) names.push(e.name);
+  names.sort();
+  const entries: WalkEntry[] = [];
+  for (const name of names) {
+    const r = rel ? `${rel}/${name}` : name;
+    const path = join(root, r);
+    try {
+      entries.push({ rel: r, path, info: await Deno.lstat(path) });
+    } catch (err) {
+      if (!(err instanceof Deno.errors.NotFound)) throw err;
+    }
+  }
+  return entries;
+}
+
+/**
+ * walk(), for a tree the candidate wrote: a folder that can't be listed
+ * (mode 000) or can be listed but not entered (mode 0400) is made 0700 once
+ * and read again; if it still can't be, Unreadable.
+ */
+export async function* readableWalk(
+  root: string,
+  makeReadable: MakeReadable = chmod,
+  rel = "",
+): AsyncGenerator<WalkEntry> {
+  const dir = rel ? join(root, rel) : root;
+  let entries: WalkEntry[] = [];
+  for (let attempt = 0;; attempt++) {
+    try {
+      entries = await listFolder(root, rel);
+      break;
+    } catch (err) {
+      if (!(err instanceof Deno.errors.PermissionDenied)) throw err;
+      if (attempt > 0) throw new Unreadable("a file could not be read");
+      await makeReadable(dir, 0o700).catch(() => {});
+    }
+  }
+  for (const e of entries) {
+    yield e;
+    if (e.info.isDirectory && !e.info.isSymlink) {
+      yield* readableWalk(root, makeReadable, e.rel);
+    }
+  }
+}
+
 /** The record of a tree: each regular file by hash, each symlink by its target text. */
 export async function recordTree(
   root: string,
@@ -309,10 +366,19 @@ export async function* readChunks(
   }
 }
 
-/** The total size of the regular files under a folder. */
-export async function treeSize(root: string): Promise<number> {
+/**
+ * The total size of the regular files under a folder. A folder that can't be
+ * read even after making it readable throws (Unreadable): a size that can't
+ * be measured is never taken as small.
+ */
+export async function treeSize(
+  root: string,
+  makeReadable: MakeReadable = chmod,
+): Promise<number> {
   let total = 0;
-  for await (const e of walk(root)) if (e.info.isFile) total += e.info.size;
+  for await (const e of readableWalk(root, makeReadable)) {
+    if (e.info.isFile) total += e.info.size;
+  }
   return total;
 }
 

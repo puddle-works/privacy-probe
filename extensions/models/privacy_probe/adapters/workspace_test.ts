@@ -10,6 +10,7 @@ import {
   recordInit,
   recordTree,
   removeTree,
+  treeSize,
   selectEntries,
   sha256Hex,
   writeCommit,
@@ -263,5 +264,30 @@ Deno.test("box: a copy of the base recreates symlinks as symlinks and never foll
     assert(await isEmpty(outside));
   } finally {
     for (const d of [outside, root, box]) await Deno.remove(d, { recursive: true });
+  }
+});
+
+Deno.test("treeSize (round 2): a mode-000 or mode-0400 folder is made readable and measured; one that stays so throws", async () => {
+  const root = await Deno.makeTempDir({ prefix: "pp-size-" });
+  try {
+    for (const [name, mode] of [["sealed", 0o000], ["listable", 0o400]] as const) {
+      await Deno.mkdir(join(root, name));
+      await Deno.writeTextFile(join(root, name, "inner.txt"), "12345");
+      await Deno.chmod(join(root, name), mode);
+    }
+    assertEquals(await treeSize(root), 10);
+    for (const [name, mode] of [["sealed", 0o000], ["listable", 0o400]] as const) {
+      await Deno.chmod(join(root, name), mode);
+      let threw = false;
+      try {
+        await treeSize(root, () => Promise.resolve());
+      } catch {
+        threw = true;
+      }
+      assert(threw, name);
+      await Deno.chmod(join(root, name), 0o700);
+    }
+  } finally {
+    await removeTree(root);
   }
 });

@@ -67,4 +67,5 @@ Deno.test("failure reasons: classified from the output, never its text", () => {
   assertEquals(failureReason({ output: "anything", timedOut: true, tooMuch: false, timeoutSeconds: 60 }), "timed out after 60 s");
   assertEquals(failureReason({ output: "anything", timedOut: false, tooMuch: true, timeoutSeconds: 60 }), "wrote more than 2 GiB");
   assertEquals(failureReason({ output: "Error: boom qwerty@example.test", timedOut: false, tooMuch: false, timeoutSeconds: 60 }), "failed");
+  assertEquals(failureReason({ output: "anything", timedOut: false, tooMuch: false, unmeasured: true, timeoutSeconds: 60 }), "what it wrote could not be measured");
 });

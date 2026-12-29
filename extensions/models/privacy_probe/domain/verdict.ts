@@ -51,8 +51,11 @@ export function failureReason(run: {
   output: string;
   timedOut: boolean;
   tooMuch: boolean;
+  /** Stopped because what it wrote could not be measured. */
+  unmeasured?: boolean;
   timeoutSeconds: number;
 }): string {
+  if (run.unmeasured) return "what it wrote could not be measured";
   if (run.tooMuch) return "wrote more than 2 GiB";
   if (run.timedOut) return `timed out after ${run.timeoutSeconds} s`;
   if (run.output.includes("auth_gate_blocked")) {

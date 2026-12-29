@@ -31,11 +31,16 @@ them in a fresh repo, under `repo/`:
   `.swamp/run_tracker.db*`): no `*.db` glob, so a candidate's own `leak.db`
   is searched.
 
-From swamp's JSON output the probe drops, in swamp's own JSON only (the last
-object; an event line such as `definition_auto_created` comes first),
-`methodArguments`, `globalArguments` and each `dataArtifacts[].attributes`
-before searching standard output: the stored data is searched at its raw
-file. Anything else in those folders is searched, as is a planted input that
+Nothing on standard output can be told for sure to be swamp's: the
+candidate can print the same bytes, and when a method throws or calls
+`Deno.exit`, swamp prints no run JSON at all (seen on the host, swamp
+20261229.173551.0), so the last JSON object may be the candidate's. So all of
+standard output is searched, and the only thing left out is swamp's echo of
+values swamp was given, matched exactly, in the last JSON object: a
+`methodArguments` or `globalArguments` key holding the very value sent for
+that key, and a `dataArtifacts[].attributes` equal to the stored raw file at
+its `path`, which is searched there. Anything else under those keys is
+searched. Anything else in swamp's folders is searched, as is a planted input that
 was changed and any new file beside it. Other `report-*` data is a report.
 
 The real file list is pinned in `domain/locations_test.ts` and
