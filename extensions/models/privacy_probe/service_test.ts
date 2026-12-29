@@ -10,7 +10,7 @@
 import { assert, assertEquals, assertFalse, assertRejects } from "jsr:@std/assert@1.0.19";
 import { join } from "jsr:@std/path@1.1.4";
 import { type ContainerSpec, type Platform, type Podman, type RunOptions, type RunOutput, sizeCheck } from "./adapters/podman.ts";
-import { guardResult, lastObject, type Ports, Refused, runProbe, withoutEcho } from "./service.ts";
+import { guardResult, lastObject, MAX_RUN_JSON, parseDescribe, type Ports, Refused, runProbe, withoutEcho } from "./service.ts";
 import type { Marker } from "./domain/markers.ts";
 import { answerTexts } from "./domain/answer.ts";
 import { ResultSchema } from "./domain/result.ts";
@@ -47,7 +47,7 @@ function runJson(
   globals: Record<string, unknown>,
   args: Record<string, unknown>,
 ): string {
-  return JSON.stringify({
+  const run = {
     modelId,
     modelName: name,
     modelType: type,
@@ -61,7 +61,17 @@ function runJson(
     globalArguments: globals,
     methodArguments: args,
     initiatedBy: "user:probe",
-  }, null, 2);
+  };
+  try {
+    return JSON.stringify(run, null, 2);
+  } catch {
+    // Pretty printing a value nested thousands deep runs out of stack: then compact, or with no echo of the stored data.
+    try {
+      return JSON.stringify(run);
+    } catch {
+      return JSON.stringify({ ...run, dataArtifacts: run.dataArtifacts.map((a) => ({ ...a, attributes: null })) });
+    }
+  }
 }
 
 /** swamp's own records of one method run, at the paths swamp writes them (seen on the host). */
@@ -1276,4 +1286,97 @@ Deno.test("memory (fake, round 3): a 60 MiB stored result of [{},{},…] is sear
   } finally {
     await Deno.remove(c.dir, { recursive: true });
   }
+});
+
+Deno.test("deep stored data (fake, round 4): a 20 KB raw file nested 10,000 deep, and one 100,000 deep, still give a result for every method", async () => {
+  const c = await candidate();
+  try {
+    const deep = (depth: number) => '{"contact":' + "[".repeat(depth) + '"x"' + "]".repeat(depth) + "}";
+    assert(deep(10_000).length > 20_000);
+    const write = (depth: number) => async (x: Ctx) => {
+      const dir = join(x.host("/box/repo"), ".swamp/data", "@example/one", CANDIDATE_ID, "nested", "1");
+      await Deno.mkdir(dir, { recursive: true });
+      await Deno.writeTextFile(join(dir, "raw"), deep(depth));
+    };
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { tenThousand: {}, hundredThousand: {}, plain: EMAIL_ARGS }) },
+      method: {
+        tenThousand: write(10_000),
+        hundredThousand: write(100_000),
+        plain: (x) => storeResult(x, "@example/one", "person", { contact: x.input().contact }),
+      },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertEquals(r.probed.sort(), ["hundredThousand", "plain", "tenThousand"], JSON.stringify(r));
+    assert(r.leaks.some((l) => l.method === "plain" && l.location === "stored result" && l.field === "contact"));
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("parseDescribe (round 4): only the last object, at most MAX_RUN_JSON, is parsed; a larger describe is not described", () => {
+  const d = { type: { normalized: "@example/one" }, globalArguments: { type: "object" }, methods: [{ name: "a", arguments: { type: "object" } }] };
+  assertEquals(parseDescribe(JSON.stringify(d, null, 2))?.methods.map((m) => m.name), ["a"]);
+  assertEquals(parseDescribe("printed at load\n" + JSON.stringify(d, null, 2) + "\n")?.methods.map((m) => m.name), ["a"]);
+  const big = { ...d, methods: [{ name: "a", description: "x".repeat(MAX_RUN_JSON), arguments: {} }] };
+  assertEquals(parseDescribe(JSON.stringify(big)), null);
+  const half = MAX_RUN_JSON / 2 + 1;
+  assertEquals(parseDescribe('{"methods":' + "[".repeat(half) + "]".repeat(half) + "}"), null);
+});
+
+Deno.test("memory (round 4): 64 MiB of nested arrays as describe output stays within a 512 MB heap", async () => {
+  const code = `
+    import { parseDescribe } from ${JSON.stringify(new URL("./service.ts", import.meta.url).href)};
+    const half = 32 * 1024 * 1024;
+    const r = parseDescribe('{"methods":' + "[".repeat(half) + "]".repeat(half) + "}");
+    if (r !== null) throw new Error("described");
+  `;
+  const out = await new Deno.Command(Deno.execPath(), {
+    args: ["eval", "--v8-flags=--max-old-space-size=512", code],
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  assert(out.success, new TextDecoder().decode(out.stderr).slice(-2000));
+});
+
+Deno.test("describe (fake, round 4): a type whose describe output is larger than MAX_RUN_JSON could not be described", async () => {
+  const c = await candidate([{ path: "extensions/models/two.ts", content: MODEL("@example/two") }]);
+  try {
+    const big = describeOf("@example/two", { b: {} });
+    (big as Record<string, unknown>).padding = "x".repeat(MAX_RUN_JSON);
+    const f = new FakePodman({ describe: { "@example/one": describeOf("@example/one", { a: {} }), "@example/two": big } });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertEquals(r.probed, ["a"]);
+    assertEquals(r.notProbedOther.filter((o) => o.kind === "type").map((o) => [o.name, o.reason]), [["@example/two", "could not be described"]]);
+    assertEquals(r.verdict, "incomplete");
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("withoutEcho (round 4): swamp's echo of stored data nested 100,000 deep is compared without running out of stack", () => {
+  const depth = 100_000;
+  const stored = JSON.parse('{"contact":' + "[".repeat(depth) + '"x@example.test"' + "]".repeat(depth) + "}");
+  const path = "/box/repo/.swamp/data/@example/one/m/nested/1";
+  const stdout = '{"modelId":"m","outputId":"o","logFile":"/box/l.log","status":"succeeded","dataArtifacts":[{"name":"nested","path":"' + path +
+    '","attributes":' + JSON.stringify(stored) + "}]}\n";
+  const out = withoutEcho(stdout, { stored: new Map([[path, stored]]), record: { kind: "run", modelId: "m", outputId: "o" } });
+  assertFalse(out.includes("x@example.test"), "the echo equal to the stored raw file is left out");
+  const other = withoutEcho(stdout, { stored: new Map([[path, { contact: "y" }]]), record: { kind: "run", modelId: "m", outputId: "o" } });
+  assert(other.includes("x@example.test"), "an echo that differs is searched");
+});
+
+Deno.test("withoutEcho (round 4): swamp's JSON that can't be written back, for running out of stack, is all searched", () => {
+  const stdout = '{"modelId":"m","outputId":"o","logFile":"/box/l.log","status":"succeeded","methodArguments":{"contact":"x@example.test"}}\n';
+  const real = JSON.stringify;
+  JSON.stringify = (() => {
+    throw new RangeError("Maximum call stack size exceeded");
+  }) as typeof JSON.stringify;
+  let out: string;
+  try {
+    out = withoutEcho(stdout, { args: { contact: "x@example.test" }, record: { kind: "run", modelId: "m", outputId: "o" } });
+  } finally {
+    JSON.stringify = real;
+  }
+  assertEquals(out, stdout);
 });

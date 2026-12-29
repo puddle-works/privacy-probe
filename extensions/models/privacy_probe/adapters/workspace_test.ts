@@ -15,6 +15,7 @@ import {
   selectEntries,
   sha256Hex,
   walk,
+  walkWith,
   writeCommit,
 } from "./workspace.ts";
 import { caseInsensitive, commitFromEntries, type Entry, newRepo } from "../testkit_test.ts";
@@ -352,4 +353,30 @@ Deno.test("recordTree (round 3): a file or folder gone during the base record is
   } finally {
     await removeTree(root);
   }
+});
+
+Deno.test("walks (round 4): a tree 100,000 folders deep is walked with a stack, depth first, without running out of stack", async () => {
+  // A host path can't be this deep, so the folders are listed by a stand-in.
+  const depth = 100_000;
+  const info = (isDirectory: boolean) => ({ isDirectory, isFile: !isDirectory, isSymlink: false, size: 1 }) as Deno.FileInfo;
+  const list = (rel: string): Promise<{ rel: string; path: string; info: Deno.FileInfo }[]> => {
+    const level = rel ? (rel.length + 1) / 2 : 0; // "d/d/…/d"
+    const at = (name: string) => (rel ? `${rel}/${name}` : name);
+    if (level >= depth) return Promise.resolve([]);
+    return Promise.resolve([
+      { rel: at("d"), path: at("d"), info: info(true) },
+      { rel: at("f.txt"), path: at("f.txt"), info: info(false) },
+    ]);
+  };
+  let n = 0;
+  let deepest = 0;
+  const order: string[] = [];
+  for await (const e of walkWith(list, "")) {
+    n++;
+    if (order.length < 4) order.push(e.rel);
+    if (e.info.isDirectory) deepest++;
+  }
+  assertEquals(n, 2 * depth);
+  assertEquals(deepest, depth);
+  assertEquals(order, ["d", "d/d", "d/d/d", "d/d/d/d"]);
 });

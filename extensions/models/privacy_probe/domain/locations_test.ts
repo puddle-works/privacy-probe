@@ -326,3 +326,27 @@ Deno.test("withoutSwampHolder (round 3): swamp's exact lock and fence shapes los
   assertEquals(withoutSwampHolder(JSON.stringify(LOCK_SHAPE), LOCK, undefined), null, "no planted user");
   assertEquals(withoutSwampHolder("[]", LOCK, USER), null);
 });
+
+Deno.test("locations: JSON strings of a value nested 100,000 deep, without running out of stack (round 4)", () => {
+  const depth = 100_000;
+  const arrays = JSON.parse("[".repeat(depth) + '"x"' + "]".repeat(depth));
+  const deepArray = [...jsonStrings(arrays)];
+  assertEquals(deepArray.length, 1);
+  assertEquals(deepArray[0].text, "x");
+  assertEquals(deepArray[0].field, "[0]".repeat(depth));
+  const objects = JSON.parse('{"a":'.repeat(depth) + '"y"' + "}".repeat(depth));
+  let keys = 0;
+  let last: { field: string; text: string; key: boolean } | undefined;
+  for (const s of jsonStrings(objects)) {
+    if (s.key) keys++;
+    last = s;
+  }
+  assertEquals(keys, depth);
+  assertEquals(last?.text, "y");
+  assertEquals(last?.field.length, 2 * depth - 1);
+});
+
+Deno.test("locations: JSON strings keep their depth-first order with siblings at every level (round 4)", () => {
+  const seen = [...jsonStrings([["a", { b: ["c", "d"] }], "e", { f: { g: "h" }, i: "j" }])].map((s) => `${s.field}=${s.text}`);
+  assertEquals(seen, ["[0][0]=a", "[0][1].b=b", "[0][1].b[0]=c", "[0][1].b[1]=d", "[1]=e", "[2].f=f", "[2].f.g=g", "[2].f.g=h", "[2].i=i", "[2].i=j"]);
+});

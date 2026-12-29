@@ -7,9 +7,11 @@
  * Which files swamp writes as its own records, and their paths, were seen on
  * the host: a real swamp in a fresh repo, running the stored-data helper and a
  * made-up fixture's create and method runs (pinned in locations_test.ts), in
- * two layouts: 20261229.170131.0 (files datastore) and 20261229.183410.0 (the
- * commits datastore: `_read_model_v3/`, `commits/`). The box's image follows
- * the host's swamp, so both are kept. Inside the container the same swamp
+ * two layouts: the files datastore (20261229.170131.0), which the probe's
+ * `repo init --format 2` gives on 20261229.185822.0, and the commits datastore
+ * (`_read_model_v3/`, `commits/`; 20261229.183410.0), which swamp's default
+ * format 3 gives. The box's image follows the host's swamp, so both are kept
+ * (ADR 0004). Inside the container the same swamp
  * release writes the same repo; a run with the sandbox key confirms that (AC7
  * container test).
  *
@@ -271,19 +273,54 @@ export interface JsonString {
   key: boolean;
 }
 
-/** Every key and string value in a JSON value, depth first, with field paths. */
+/**
+ * Every key and string value in a JSON value, depth first, with field paths.
+ * Walked with an explicit stack of open arrays and objects, never by
+ * recursion, so a value the candidate nested 100,000 deep can't run the probe
+ * out of stack; memory grows with the depth, not the width.
+ */
 export function* jsonStrings(value: unknown, path = ""): Generator<JsonString> {
-  if (typeof value === "string") {
-    yield { field: path, text: value, key: false };
-  } else if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      yield* jsonStrings(value[i], `${path}[${i}]`);
+  // Each open array or object, with its field path and the next child to visit.
+  const open: Array<
+    {
+      path: string;
+      children: Array<[string, unknown]> | unknown[];
+      keyed: boolean;
+      next: number;
     }
-  } else if (value && typeof value === "object") {
-    for (const [k, v] of Object.entries(value)) {
-      const field = path ? `${path}.${k}` : k;
+  > = [];
+  let pending: { value: unknown; path: string } | null = { value, path };
+  while (pending || open.length) {
+    if (pending) {
+      const { value: v, path: at } = pending;
+      pending = null;
+      if (typeof v === "string") {
+        yield { field: at, text: v, key: false };
+      } else if (Array.isArray(v)) {
+        open.push({ path: at, children: v, keyed: false, next: 0 });
+      } else if (v && typeof v === "object") {
+        open.push({
+          path: at,
+          children: Object.entries(v),
+          keyed: true,
+          next: 0,
+        });
+      }
+      continue;
+    }
+    const top = open[open.length - 1];
+    if (top.next >= top.children.length) {
+      open.pop();
+      continue;
+    }
+    const i = top.next++;
+    if (top.keyed) {
+      const [k, child] = top.children[i] as [string, unknown];
+      const field = top.path ? `${top.path}.${k}` : k;
       yield { field, text: k, key: true };
-      yield* jsonStrings(v, field);
+      pending = { value: child, path: field };
+    } else {
+      pending = { value: top.children[i], path: `${top.path}[${i}]` };
     }
   }
 }

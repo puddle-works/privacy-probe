@@ -164,6 +164,11 @@ stored-data helper's instance. An expected file is a JSON list:
   versions it was tested with (see ADR 0004). The image follows the swamp you
   run, and a swamp release that moves or reshapes those records makes them show
   up as leaks until the probe is updated: a false alarm, never a missed leak.
+- The box's repo is made with `swamp repo init --format 2`, the files
+  datastore: on swamp 20261229.185822.0 that writes no `.swamp/commits/`.
+  Only swamp's default, format 3, writes the commits datastore
+  (`.swamp/commits/`, `.swamp/_read_model_v3/`). The probe knows the records
+  of both layouts, in case a swamp release changes what format 2 writes.
 
 ## For the builder
 

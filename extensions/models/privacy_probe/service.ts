@@ -435,19 +435,31 @@ export function ownJson(
   return last && isOwn(last.value, record) ? last.value : null;
 }
 
+/**
+ * Whether two JSON values are the same. Compared with an explicit stack, never
+ * by recursion: both can be the candidate's stored data, nested 100,000 deep.
+ */
 function sameJson(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (Array.isArray(a)) {
-    return Array.isArray(b) && a.length === b.length &&
-      a.every((v, i) => sameJson(v, b[i]));
+  const pairs: Array<[unknown, unknown]> = [[a, b]];
+  while (pairs.length) {
+    const [x, y] = pairs.pop()!;
+    if (x === y) continue;
+    if (Array.isArray(x)) {
+      if (!Array.isArray(y) || x.length !== y.length) return false;
+      for (let i = 0; i < x.length; i++) pairs.push([x[i], y[i]]);
+    } else if (isObject(x)) {
+      if (!isObject(y)) return false;
+      const kx = Object.keys(x);
+      if (kx.length !== Object.keys(y).length) return false;
+      for (const k of kx) {
+        if (!Object.hasOwn(y, k)) return false;
+        pairs.push([x[k], y[k]]);
+      }
+    } else {
+      return false;
+    }
   }
-  if (isObject(a)) {
-    if (!isObject(b)) return false;
-    const ka = Object.keys(a);
-    return ka.length === Object.keys(b).length &&
-      ka.every((k) => Object.hasOwn(b, k) && sameJson(a[k], b[k]));
-  }
-  return false;
+  return true;
 }
 
 /** The echo without each key whose value is exactly what swamp was given for it. */
@@ -507,8 +519,13 @@ export function withoutEcho(stdout: string, given: Given): string {
       return rest;
     });
   }
-  return stdout.slice(0, last.from) + JSON.stringify(own) +
-    stdout.slice(last.to);
+  let rest: string;
+  try {
+    rest = JSON.stringify(own);
+  } catch {
+    return stdout; // too deep to write back: all of it is searched
+  }
+  return stdout.slice(0, last.from) + rest + stdout.slice(last.to);
 }
 
 function manifestName(entries: TreeEntry[]): string | null {
@@ -837,15 +854,22 @@ function isolationFailed(p: Probe, reason: string) {
   p.nothingProbed = reason;
 }
 
-function parseDescribe(
+/**
+ * The methods and global arguments in swamp's describe JSON for one type:
+ * only the last object printed, as for a method run (`lastObject`), and only
+ * if it is at most MAX_RUN_JSON, so memory stays bounded whatever the
+ * candidate makes describe print. Null when there is none, or it is larger:
+ * the type could not be described.
+ */
+export function parseDescribe(
   stdout: string,
 ): {
   methods: Array<{ name: string; arguments: Record<string, unknown> }>;
   globals: Record<string, unknown>;
 } | null {
   try {
-    const d = JSON.parse(stdout);
-    if (!Array.isArray(d?.methods)) return null;
+    const d = lastObject(stdout)?.value;
+    if (!d || !Array.isArray(d.methods)) return null;
     return {
       methods: d.methods.filter((m: { name?: unknown }) =>
         typeof m?.name === "string"
@@ -856,7 +880,7 @@ function parseDescribe(
           : {},
       })),
       globals: (d.globalArguments && typeof d.globalArguments === "object")
-        ? d.globalArguments
+        ? d.globalArguments as Record<string, unknown>
         : {},
     };
   } catch {

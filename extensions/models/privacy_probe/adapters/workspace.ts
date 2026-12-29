@@ -211,11 +211,35 @@ export interface WalkEntry {
   info: Deno.FileInfo;
 }
 
-/** Every entry under a folder, depth first, never through a symlink; an entry gone meanwhile is left out. */
-export async function* walk(root: string, rel = ""): AsyncGenerator<WalkEntry> {
-  for (const e of await listFolder(root, rel)) {
+/**
+ * Every entry under a folder, depth first, never through a symlink; an entry
+ * gone meanwhile is left out. Walked with an explicit stack of open folders,
+ * never by recursion, so a tree the candidate nested deep can't run the probe
+ * out of stack.
+ */
+export function walk(root: string, rel = ""): AsyncGenerator<WalkEntry> {
+  return walkWith((r) => listFolder(root, r), rel);
+}
+
+/** A depth-first walk over folders listed by `list`, with an explicit stack. */
+export async function* walkWith(
+  list: (rel: string) => Promise<WalkEntry[]>,
+  rel: string,
+): AsyncGenerator<WalkEntry> {
+  const open: Array<{ entries: WalkEntry[]; next: number }> = [
+    { entries: await list(rel), next: 0 },
+  ];
+  while (open.length) {
+    const top = open[open.length - 1];
+    if (top.next >= top.entries.length) {
+      open.pop();
+      continue;
+    }
+    const e = top.entries[top.next++];
     yield e;
-    if (e.info.isDirectory && !e.info.isSymlink) yield* walk(root, e.rel);
+    if (e.info.isDirectory && !e.info.isSymlink) {
+      open.push({ entries: await list(e.rel), next: 0 });
+    }
   }
 }
 
@@ -270,29 +294,23 @@ async function listFolder(root: string, rel: string): Promise<WalkEntry[]> {
  * (mode 000) or can be listed but not entered (mode 0400) is made 0700 once
  * and read again; if it still can't be, Unreadable.
  */
-export async function* readableWalk(
+export function readableWalk(
   root: string,
   makeReadable: MakeReadable = chmod,
   rel = "",
 ): AsyncGenerator<WalkEntry> {
-  const dir = rel ? join(root, rel) : root;
-  let entries: WalkEntry[] = [];
-  for (let attempt = 0;; attempt++) {
-    try {
-      entries = await listFolder(root, rel);
-      break;
-    } catch (err) {
-      if (!(err instanceof Deno.errors.PermissionDenied)) throw err;
-      if (attempt > 0) throw new Unreadable("a file could not be read");
-      await makeReadable(dir, 0o700).catch(() => {});
+  return walkWith(async (r) => {
+    const dir = r ? join(root, r) : root;
+    for (let attempt = 0;; attempt++) {
+      try {
+        return await listFolder(root, r);
+      } catch (err) {
+        if (!(err instanceof Deno.errors.PermissionDenied)) throw err;
+        if (attempt > 0) throw new Unreadable("a file could not be read");
+        await makeReadable(dir, 0o700).catch(() => {});
+      }
     }
-  }
-  for (const e of entries) {
-    yield e;
-    if (e.info.isDirectory && !e.info.isSymlink) {
-      yield* readableWalk(root, makeReadable, e.rel);
-    }
-  }
+  }, rel);
 }
 
 /** The record of a tree: each regular file by hash, each symlink by its target text. */

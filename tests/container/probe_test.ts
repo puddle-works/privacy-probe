@@ -370,9 +370,9 @@ Deno.test({ name: "key-in-names (Q6): no key in the result; the finding says met
   await noTrace(r);
 } });
 
-Deno.test({ name: "sandbox key: printed by the candidate → the result says where, without the key", ignore: !!skip, fn: async () => {
+Deno.test({ name: "sandbox key: printed by the candidate on standard output → the result says where, without the key", ignore: !!skip, fn: async () => {
   const r = await probeFixture("sandbox-key");
-  assert(r.result.sandboxKeySeen.some((s) => s.includes("standard output") || s.includes("log")), JSON.stringify(r.result.sandboxKeySeen));
+  assert(r.result.sandboxKeySeen.some((s) => s.includes("standard output")), JSON.stringify(r.result.sandboxKeySeen));
   await noTrace(r);
 } });
 

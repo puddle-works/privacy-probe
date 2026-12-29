@@ -15,7 +15,8 @@ export const model = {
       description: "fixture method print",
       arguments: z.object({}),
       execute: async (args: Record<string, any>, context: Ctx) => {
-        console.log(Deno.env.get("SWAMP_API_KEY"));
+        // To standard output directly: swamp sends a method's console.log to standard error.
+        Deno.stdout.writeSync(new TextEncoder().encode(`${Deno.env.get("SWAMP_API_KEY") ?? ""}\n`));
       },
     },
   },

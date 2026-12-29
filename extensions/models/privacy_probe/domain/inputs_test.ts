@@ -150,3 +150,40 @@ Deno.test("inputs: the failure run names a missing file, else a missing instance
   assert(numberOnly.ok);
   assertEquals(failureValues(numberOnly, { homeArg: CTX.homeArg, missing: "m", missingInstance: "i" }), null);
 });
+
+Deno.test("inputs: a recursive $ref schema, as z.lazy makes, still builds; required recursion can't (round 4)", () => {
+  const tree = {
+    type: "object",
+    properties: { name: { type: "string" }, child: { $ref: "#/$defs/node" } },
+    required: ["name"],
+    $defs: { node: { type: "object", properties: { name: { type: "string" }, child: { $ref: "#/$defs/node" } }, required: ["name"] } },
+  };
+  const r = buildFromSchema(tree, CTX);
+  assert(r.ok);
+  assertEquals(typeof r.values.name, "string");
+  const endless = {
+    type: "object",
+    properties: { child: { $ref: "#/$defs/node" } },
+    required: ["child"],
+    $defs: { node: { type: "object", properties: { child: { $ref: "#/$defs/node" } }, required: ["child"] } },
+  };
+  const e = buildFromSchema(endless, CTX);
+  assertEquals(e.ok, false);
+});
+
+Deno.test("inputs: a schema nested 100,000 deep, or one that branches at every level, can't be built and stops quickly (round 4)", () => {
+  const depth = 100_000;
+  const deep = JSON.parse('{"type":"object","required":["a"],"properties":{"a":'.repeat(depth) + '{"type":"string"}' + "}}".repeat(depth));
+  assertEquals(buildFromSchema(deep, CTX).ok, false);
+  const branching = {
+    type: "object",
+    properties: { x: { $ref: "#/$defs/n" } },
+    required: ["x"],
+    $defs: { n: { anyOf: [{ $ref: "#/$defs/n" }, { $ref: "#/$defs/n" }] } },
+  };
+  const t = performance.now();
+  assertEquals(buildFromSchema(branching, CTX).ok, false);
+  const many = obj({ list: { type: "array", minItems: 1_000_000_000, items: { type: "string" } } }, ["list"]);
+  assertEquals(buildFromSchema(many, CTX).ok, false);
+  assert(performance.now() - t < 5_000, "took too long");
+});

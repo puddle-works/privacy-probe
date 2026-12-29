@@ -114,10 +114,26 @@ const KNOWN_FORMATS: Record<string, (ctx: BuildContext) => string> = {
   ipv4: () => "192.0.2.1",
 };
 
+/**
+ * The deepest a value is built: a schema is the candidate's (from describe),
+ * and a recursive `$ref`, as `z.lazy` makes, or one nested 100,000 deep must
+ * not run the probe out of stack. Deeper, a value can't be built.
+ */
+const MAX_BUILD_DEPTH = 32;
+
+/**
+ * The most values built for one schema, so a schema that branches at every
+ * level, or asks for a billion array items, stops quickly: past it, nothing
+ * more can be built.
+ */
+const MAX_BUILD_STEPS = 10_000;
+
 class Builder {
   pathFields = new Set<string>();
   behaviorFields = new Set<string>();
   missing = "";
+  #depth = 0;
+  #steps = 0;
 
   constructor(
     readonly root: Schema,
@@ -185,6 +201,18 @@ class Builder {
   }
 
   value(name: string, raw: Schema, path: string, top: string | null): Value {
+    if (this.#depth >= MAX_BUILD_DEPTH || ++this.#steps > MAX_BUILD_STEPS) {
+      return UNBUILDABLE;
+    }
+    this.#depth++;
+    try {
+      return this.#value(name, raw, path, top);
+    } finally {
+      this.#depth--;
+    }
+  }
+
+  #value(name: string, raw: Schema, path: string, top: string | null): Value {
     const schema = resolve(raw, this.root);
     if ("const" in schema) return schema.const;
     if (Array.isArray(schema.enum)) {

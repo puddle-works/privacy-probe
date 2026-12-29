@@ -62,3 +62,37 @@ Deno.test("fixtures: two-types' broken.ts throws at load unconditionally, even w
   }
   assertFalse((await Deno.readTextFile(`${FIXTURES}two-types/extensions/models/broken.ts`)).includes("Deno.env"));
 });
+
+Deno.test("fixtures: exits and sandbox-key write to standard output with Deno.stdout.writeSync, as their container tests expect (round 4)", async () => {
+  // Real swamp sends a method's console.log to standard error (seen on the host,
+  // 20261229.185822.0), so a fixture whose test expects standard output writes there directly.
+  const { model: exits } = await import(`${FIXTURES}exits/extensions/models/exits.ts`);
+  const { model: sandboxKey } = await import(`${FIXTURES}sandbox-key/extensions/models/sandbox_key.ts`);
+  const out: string[] = [];
+  const logged: string[] = [];
+  const write = stub(Deno.stdout, "writeSync", (b: Uint8Array) => {
+    out.push(new TextDecoder().decode(b));
+    return b.length;
+  });
+  const log = stub(console, "log", (...a: unknown[]) => void logged.push(a.join(" ")));
+  const exit = stub(Deno, "exit", (() => {
+    throw new Error("exit called");
+  }) as typeof Deno.exit);
+  const before = Deno.env.get("SWAMP_API_KEY");
+  Deno.env.set("SWAMP_API_KEY", "swk_madeUpFixtureKey");
+  try {
+    for (const m of ["throws", "exits"]) {
+      await exits.methods[m].execute({ contact: "pat@example.test" }, {}).catch(() => {});
+    }
+    await sandboxKey.methods.print.execute({}, {});
+  } finally {
+    write.restore();
+    log.restore();
+    exit.restore();
+    if (before === undefined) Deno.env.delete("SWAMP_API_KEY");
+    else Deno.env.set("SWAMP_API_KEY", before);
+  }
+  assertEquals(logged, []);
+  assertEquals(out.filter((t) => t.includes('{"methodArguments":{"contact":"pat@example.test"}}')).length, 2, out.join(""));
+  assert(out.some((t) => t.includes("swk_madeUpFixtureKey")), out.join(""));
+});
