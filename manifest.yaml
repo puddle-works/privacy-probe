@@ -1,0 +1,18 @@
+manifestVersion: 1
+name: "@puddleworks/privacy-probe"
+version: "2026.12.29.1"
+description: "Take one extension checkout at one full commit ID, plant made-up personal details in the inputs of its behavior methods, run each method through swamp inside an isolated throwaway container, and store which markers came out unredacted, by method, route, location, kind and form but never by value, with every method it could not probe and why; the latest result is answered from storage without calling a model."
+repository: "https://github.com/puddle-works/privacy-probe"
+license: MIT
+visibility: public
+labels:
+  - puddlerouter-recipe
+additionalFiles:
+  - README.md
+  - LICENSE
+  - privacy-probe.app-definition.json
+models:
+  - privacy_probe.ts
+workflows:
+  - workflow-privacy-probe.yaml
+  - workflow-privacy-probe-recipe.yaml

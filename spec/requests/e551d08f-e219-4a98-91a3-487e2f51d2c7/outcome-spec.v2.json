@@ -1,0 +1,166 @@
+{
+  "format": "puddleworks.dev/outcome-spec/v1",
+  "request": {
+    "id": "e551d08f-e219-4a98-91a3-487e2f51d2c7",
+    "title": "Run privacy probes against an extension under review",
+    "initialDescription": "(on the request's page)",
+    "currentProcess": "(on the request's page)",
+    "url": "http://127.0.0.1:3002/requests/e551d08f-e219-4a98-91a3-487e2f51d2c7"
+  },
+  "specification": {
+    "version": 2,
+    "kind": "app",
+    "problemStatement": "Reviewers check a new extension for privacy leaks by hand. For each review they write a throwaway context, invent marker values, call a few methods and search the output by eye or with an ad hoc search. The work is repeated every time, coverage differs between reviews, and what was left untested is not recorded. test-proves-change and mutation-check only rerun the extension's own tests, so they cannot show a leak on a path those tests miss.",
+    "desiredOutcome": "A new swamp behavior, @puddleworks/privacy-probe, that takes one extension checkout at one commit, plants made-up personal details in the inputs of its methods, runs those methods through swamp in an isolated throwaway workspace, and reports every marker that comes out unredacted, by method, location and kind, never by value. It also lists every method it could not probe and why, so a clean result is never mistaken for full coverage.",
+    "scope": {
+      "in": [
+        "A probe method that takes a local checkout and a full commit ID, and works on a copy of that commit",
+        "Four marker kinds: person name, email address, home-folder path and account name, made up afresh for each run so they cannot match text already in the candidate",
+        "Planting markers in method arguments, input files, environment variables and stored swamp data the method reads",
+        "Finding the candidate's methods from its behavior types and building inputs from their argument schemas, with an optional fixture file from the reviewer for inputs a schema cannot describe",
+        "Running each method through swamp, not by importing its code, including one run per method that is expected to fail, because error messages often leak",
+        "Searching standard output, standard error, stored results, reports, logs and every file written in the workspace",
+        "Matching each marker as written, in any letter case, and in JSON-escaped, URL-encoded and base64 form",
+        "Keeping the planted inputs, and swamp's own record of the arguments it was given, apart from what the candidate itself wrote",
+        "An optional list of expected outputs, each with a method, marker kind, location and reason, reported as expected instead of as a leak",
+        "A verdict of leaks found, no leaks found, or incomplete, with counts of methods probed and not probed",
+        "A latest method that answers about the last run from its stored result alone, and the puddlerouter recipe for it, shipped inside this extension"
+      ],
+      "out": [
+        "Changing or fixing the candidate",
+        "Real personal details or credentials as markers",
+        "Probing methods against real services, accounts or hosts",
+        "Secrets and tokens, which #852 secret-leak-scan covers",
+        "Scanning existing files or git history, which #920 covers",
+        "Workflows and report extensions as entry points in this version; any the candidate has are listed as not probed",
+        "Personal details that were summarised, translated or otherwise reworded"
+      ]
+    },
+    "constraints": [
+      "The candidate is treated as untrusted code: it runs in a podman container with no network, no real home folder, no inherited environment variables and no access to the calling repo's data or vaults",
+      "If that isolation cannot be set up, nothing is run and the result says so",
+      "The candidate checkout is never changed",
+      "Marker values never appear in the stored result, log or output of the probe",
+      "A method that needs the network, a sign-in or an input that could not be built is reported as not probed, never as clean",
+      "Each method run has a time limit, and the throwaway workspace is removed afterwards, also after a failure",
+      "Answered without calling any model",
+      "Records and output hold no real email addresses, home-folder paths or account names",
+      "The README explains in plain language what it is for and how to use it, and significant decisions, including how isolation is done on macOS and Linux, are recorded as ADRs in docs/adr/NNNN-title.md with Status, Context, Decision and Consequences",
+      "The only sign-in the candidate can reach is a throwaway swamp collective token, limited to reading extensions, from a collective that holds nothing; it is never the owner's own sign-in",
+      "That token is never stored, logged or shown: it is searched for in everything the candidate writes, and a run where it appears says so without its value"
+    ],
+    "assumptions": [
+      "The search in #852 secret-leak-scan may be reused if it is published in time; this request does not wait for it",
+      "Many extensions call commands or services, so some methods will be reported as not probed unless the reviewer supplies a fixture",
+      "The candidate's dependencies can be fetched before the isolated run starts, without running candidate code"
+    ],
+    "acceptanceCriteria": [
+      {
+        "id": "AC1",
+        "text": "A fixture extension whose method stores an email address it was given gives the verdict leaks found, naming the method, the stored result and field, and the kind email address"
+      },
+      {
+        "id": "AC2",
+        "text": "A fixture extension that prints a home-folder path only in an error message is reported, naming standard error or the log as the location"
+      },
+      {
+        "id": "AC3",
+        "text": "Fixture leaks through each of the four input routes (argument, input file, environment variable, stored data) are each found, and each names its route"
+      },
+      {
+        "id": "AC4",
+        "text": "A marker written in base64, URL-encoded or in different letter case is found, and the finding says which form"
+      },
+      {
+        "id": "AC5",
+        "text": "A fixture extension that redacts every marker, with all its methods probed, gives no leaks found and lists each method probed"
+      },
+      {
+        "id": "AC6",
+        "text": "When a method cannot be probed, it is listed with the reason, and with no leaks elsewhere the verdict is incomplete, not no leaks found"
+      },
+      {
+        "id": "AC7",
+        "text": "Swamp's own record of the planted arguments is not reported as a leak by the candidate"
+      },
+      {
+        "id": "AC8",
+        "text": "An output on the expected list is reported as expected with its reason; the same marker kind in any other location is still a leak"
+      },
+      {
+        "id": "AC9",
+        "text": "A fixture extension that tries to reach the network, read the real home folder or read a variable set in the caller's environment fails to do so"
+      },
+      {
+        "id": "AC10",
+        "text": "If isolation is unavailable, no candidate method runs and the result says why"
+      },
+      {
+        "id": "AC11",
+        "text": "After a run, successful or failed, the candidate checkout is unchanged, the workspace is gone, and no marker value appears in the probe's stored result, output or log"
+      },
+      {
+        "id": "AC12",
+        "text": "Each recipe phrase, sent through puddlerouter on the owner's desk, is answered from the stored result without calling a model"
+      }
+    ],
+    "recipe": {
+      "examples": [
+        {
+          "phrase": "what did the last privacy probe find",
+          "answer": "Last privacy probe: example-extension at 1a2b3c4, 2026-12-29 10:00 UTC. Leaks found: 1. Methods probed: 4 of 5.\n- lookup: email address in the stored result, field contact\nNot probed: sync (needs the network)"
+        },
+        {
+          "phrase": "which methods did the last privacy probe miss",
+          "answer": "Not probed at example-extension 1a2b3c4: 1 of 5.\n- sync: needs the network"
+        }
+      ],
+      "pieces": [],
+      "whenEmpty": "No privacy probe has been run yet.",
+      "candidateExtensions": [
+        "@puddleworks/privacy-probe"
+      ]
+    },
+    "effects": {
+      "kind": "write",
+      "changes": [
+        "Creates and removes a throwaway workspace on the computer it runs on",
+        "Runs the candidate extension's methods inside that workspace",
+        "Stores a dated result in swamp data"
+      ]
+    },
+    "risk": "medium",
+    "complexity": "large",
+    "security": [
+      "It runs code that has not been reviewed yet, so isolation is checked before the first method runs, and the run is refused without it",
+      "Markers are made up for each run; no real personal detail or credential is used",
+      "No calling-repo data, vault or owner sign-in is available to the candidate. It can read the throwaway token that swamp needs to start in the container, so that token is treated as public and replaced if it is seen outside a probe"
+    ],
+    "approvers": [
+      "The outcome owner agrees the spec and approves making the repo public and publishing"
+    ],
+    "environment": "macOS or Linux with swamp, git, deno and podman; on macOS the podman machine must be running. It needs one throwaway collective token with only the extensions:read scope, kept in a vault.",
+    "operationalExpectations": [
+      "Run on demand during a review; nothing is scheduled",
+      "The outcome owner looks after it"
+    ],
+    "changeSummary": "Isolation tests showed swamp needs a sign-in inside the container: the candidate may read one throwaway read-only token, and podman is required (owner answer 926-1 A)."
+  },
+  "agreement": {
+    "agreedBy": {
+      "name": "Owner",
+      "email": ""
+    },
+    "agreedAt": "2026-12-29T11:21:18.185Z",
+    "specHash": "49a4cc0e34af0ec65afcd857184d6f17ff39e5d744640da3595d9312f6c461d7"
+  },
+  "participants": [
+    {
+      "role": "outcome_owner",
+      "name": "Owner",
+      "email": ""
+    }
+  ],
+  "openQuestions": [],
+  "exportedAt": "2026-12-29T11:21:47.727Z"
+}

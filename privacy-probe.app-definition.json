@@ -1,0 +1,13 @@
+{
+  "apiVersion": "puddleworks.dev/app-definition/v1",
+  "kind": "AppDefinition",
+  "extension": "@puddleworks/privacy-probe",
+  "workflow": "@puddleworks/privacy-probe",
+  "settings": [
+    {
+      "name": "sandboxApiKey",
+      "description": "API key of a collective token with only the extensions:read scope, from a throwaway collective that holds nothing, read with vault.get(). swamp inside the container needs a sign-in to start; the candidate can read this key, so it must never be the owner's own. Treat it as a honeytoken and rotate it if it is ever seen outside a probe.",
+      "sensitive": true
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "apiVersion": "puddleworks.dev/factory-profile/v1",
+  "kind": "FactoryProfile",
+  "extension": "@puddleworks/privacy-probe",
+  "home": {
+    "for": "Take one extension checkout at one full commit ID, plant made-up personal details in the inputs of its behavior methods, run each method through swamp inside an isolated throwaway container, and store which markers came out unredacted, by method, route, location, kind and form but never by value, with every method it could not probe and why; the latest result is answered from storage without calling a model.",
+    "never": [
+      "Never changing or fixing the candidate",
+      "Never real personal details or credentials as markers",
+      "Never probing methods against real services, accounts or hosts",
+      "Never secrets and tokens, which #852 secret-leak-scan covers",
+      "Never scanning existing files or git history, which #920 covers",
+      "Never workflows and report extensions as entry points in this version; any the candidate has are listed as not probed",
+      "Never personal details that were summarised, translated or otherwise reworded"
+    ]
+  },
+  "methods": [
+    {
+      "name": "run",
+      "model": "extensions/models/privacy_probe.ts",
+      "workflow": "workflows/workflow-privacy-probe.yaml",
+      "recipe": "workflows/workflow-privacy-probe-recipe.yaml",
+      "readOnly": true,
+      "serves": [
+        "e551d08f-e219-4a98-91a3-487e2f51d2c7"
+      ]
+    }
+  ],
+  "newMethods": {
+    "model": "extensions/models/privacy_probe.ts",
+    "workflow": "workflows/",
+    "tests": "extensions/models/privacy_probe_test.ts"
+  },
+  "reuse": [],
+  "fixtures": [],
+  "invariants": [
+    {
+      "id": "INV1",
+      "text": "Never changing or fixing the candidate"
+    },
+    {
+      "id": "INV2",
+      "text": "Never real personal details or credentials as markers"
+    },
+    {
+      "id": "INV3",
+      "text": "Never probing methods against real services, accounts or hosts"
+    },
+    {
+      "id": "INV4",
+      "text": "Never secrets and tokens, which #852 secret-leak-scan covers"
+    },
+    {
+      "id": "INV5",
+      "text": "Never scanning existing files or git history, which #920 covers"
+    },
+    {
+      "id": "INV6",
+      "text": "Never workflows and report extensions as entry points in this version; any the candidate has are listed as not probed"
+    },
+    {
+      "id": "INV7",
+      "text": "Never personal details that were summarised, translated or otherwise reworded"
+    },
+    {
+      "id": "INV8",
+      "text": "sandboxApiKey is a secret: it is never logged, recorded or written to a resource"
+    },
+    {
+      "id": "INV9",
+      "text": "Existing methods, inputs, settings and workflows keep their names and behaviour"
+    }
+  ]
+}

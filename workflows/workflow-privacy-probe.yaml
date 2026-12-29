@@ -1,0 +1,55 @@
+id: e4fc8320-0808-4fc0-987f-32c5cfc94a60
+name: "@puddleworks/privacy-probe"
+description: "Take one extension checkout at one full commit ID, plant made-up personal details in the inputs of its behavior methods, run each method through swamp inside an isolated throwaway container, and store which markers came out unredacted, by method, route, location, kind and form but never by value, with every method it could not probe and why; the latest result is answered from storage without calling a model."
+version: 1
+tags:
+  puddle: "true"
+  maxReruns: "5"
+  maxWallClock: "30m"
+
+inputs:
+  type: object
+  properties:
+    checkout:
+      type: string
+      description: "Absolute path of the candidate extension's local git checkout. It is only read: the probe copies the commit out of it with git and never changes it. A probe with it empty is refused before anything runs."
+      default: ""
+    commit:
+      type: string
+      description: "The full 40-character commit ID to probe; it must be in the checkout. A probe with it empty, short or unknown is refused before anything runs."
+      default: ""
+    fixtures:
+      type: string
+      description: "Optional absolute path to a JSON file of inputs the argument schemas cannot describe, by method: argument values, global arguments, input files and stored data. Marker placeholders in it, such as {{email}}, are replaced with this run's markers. Empty means none."
+      default: ""
+    expected:
+      type: string
+      description: "Optional absolute path to a JSON list of expected outputs, each with a method, a marker kind, a location and a reason. A marker that matches one is reported as expected with its reason, not as a leak. Empty means none."
+      default: ""
+    timeoutSeconds:
+      type: integer
+      description: "Time limit for each method run, in seconds, from 10 to 900. A run that passes it is stopped and its method listed as not probed."
+      default: 120
+  required: []
+
+jobs:
+  - name: main
+    description: "Run privacy-probe once with the user's inputs."
+    dependsOn: []
+    weight: 0
+    steps:
+      - name: run
+        description: "One stored result per probe: the candidate's name and the commit, when it ran, the verdict (leaks found, no leaks found, or incomplete) and how many methods were probed and not probed. Each leak names the method, the input route the marker went in by (argument, input file, environment variable or stored data), the marker kind (person name, email address, home-folder path or account name), the location it came out in (standard output, standard error, a stored result with its data name and field, a report, a log, or a file written in the workspace, by its path in the workspace) and the form it was found in (as written, other letter case, JSON-escaped, URL-encoded or base64). Outputs on the expected list are listed as expected with their reason. Each method not probed is listed with its reason, and any workflows or reports the candidate has are listed as not probed. When isolation cannot be set up, nothing of the candidate runs and the result says why, with the verdict incomplete. When the sandbox key turns up in anything the candidate wrote, the result says where, without its value. Marker values, the sandbox key and the candidate's output are never stored. Asked for the latest probe, it answers from the latest stored result alone and calls no model."
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+        task:
+          type: model_method
+          modelIdOrName: privacy-probe-model
+          methodName: run
+          inputs:
+            checkout: ${{ inputs.checkout }}
+            commit: ${{ inputs.commit }}
+            fixtures: ${{ inputs.fixtures }}
+            expected: ${{ inputs.expected }}
+            timeoutSeconds: ${{ inputs.timeoutSeconds }}
