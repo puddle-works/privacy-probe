@@ -1,0 +1,627 @@
+/**
+ * The service with a fake podman: each fake container acts on the box it is
+ * given, as the candidate or swamp would, so the whole probe (copy, markers,
+ * self-check, describe, runs, search, redaction, expected, verdict, cleanup)
+ * is tested without the sandbox key. The real containers are in
+ * container_test.ts.
+ *
+ * @module
+ */
+import { assert, assertEquals, assertFalse, assertRejects } from "jsr:@std/assert@1.0.19";
+import { join } from "jsr:@std/path@1.1.4";
+import type { ContainerSpec, Platform, Podman, RunOptions, RunOutput } from "./adapters/podman.ts";
+import { guardResult, type Ports, Refused, runProbe } from "./service.ts";
+import type { Marker } from "./domain/markers.ts";
+import { answerTexts } from "./domain/answer.ts";
+import { ResultSchema } from "./domain/result.ts";
+import { commitFromEntries, type Entry, hashTree, newRepo } from "./testkit_test.ts";
+
+const KEY = "swk_fakeSandboxKey_0123456789abcdef";
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+interface Ctx {
+  spec: ContainerSpec;
+  /** The host folder mounted at a container path. */
+  host: (container: string) => string;
+  /** The planted run's argument values, from the method run's --input. */
+  input: () => Record<string, unknown>;
+  env: Record<string, string>;
+}
+
+type Handler = (c: Ctx) => Partial<RunOutput> | void | Promise<Partial<RunOutput> | void>;
+
+/** A fake podman: setup, bundle, self-check and swamp steps act as told. */
+class FakePodman implements Podman {
+  runs: ContainerSpec[] = [];
+  removed: string[] = [];
+  constructor(
+    readonly behave: {
+      check?: string | null;
+      image?: string | null;
+      init?: Handler;
+      bundle?: Handler;
+      selfCheck?: Handler;
+      describe?: Record<string, unknown | null>;
+      method?: Record<string, Handler>;
+    },
+  ) {}
+  check() {
+    return Promise.resolve(this.behave.check ?? null);
+  }
+  platform(): Promise<Platform> {
+    return Promise.resolve({ os: "linux", envHostFlag: true });
+  }
+  ensureImage() {
+    return Promise.resolve(this.behave.image ?? null);
+  }
+  logDriver() {
+    return Promise.resolve("none");
+  }
+  remove(name: string) {
+    this.removed.push(name);
+    return Promise.resolve(null);
+  }
+  async run(spec: ContainerSpec, _image: string, _opts: RunOptions): Promise<RunOutput> {
+    this.runs.push(spec);
+    const host = (container: string) => {
+      const m = [...spec.mounts].sort((a, b) => b.container.length - a.container.length)
+        .find((m) => container === m.container || container.startsWith(m.container + "/"));
+      if (!m) throw new Error(`not mounted: ${container}`);
+      return m.host + container.slice(m.container.length);
+    };
+    const cmd = spec.cmd.join(" ");
+    const ctx: Ctx = {
+      spec,
+      host,
+      env: spec.env,
+      input: () => JSON.parse(spec.cmd[spec.cmd.indexOf("--input") + 1]),
+    };
+    let r: Partial<RunOutput> | void = {};
+    if (cmd.includes("repo init")) {
+      await Deno.mkdir(join(host("/box/home"), ".swamp/deno"), { recursive: true });
+      await Deno.writeTextFile(join(host("/box/home"), ".swamp/deno/deno"), "fake deno");
+      await Deno.writeTextFile(join(host("/box/home"), ".swamp/auth.json"), JSON.stringify({ apiKey: KEY }));
+      await Deno.mkdir(join(host("/box/repo"), ".swamp"), { recursive: true });
+      await Deno.writeTextFile(join(host("/box/repo"), ".swamp.yaml"), "datastore: files\n");
+      r = await this.behave.init?.(ctx);
+    } else if (cmd.includes("deno bundle")) {
+      r = await this.behave.bundle?.(ctx);
+    } else if (cmd.includes("selfcheck.ts")) {
+      r = await this.behave.selfCheck?.(ctx) ?? {
+        stdout: enc.encode(JSON.stringify({
+          dns: false,
+          tcp: false,
+          folders: { "/Users": null, "/home": spec.mounts.filter((m) => m.container.startsWith("/home/")).map((m) => m.container.split("/")[2]) },
+          env: [...Object.keys(spec.env), ...spec.passEnv, "HOSTNAME"],
+        })),
+      };
+    } else if (cmd.includes("type describe")) {
+      const type = spec.cmd[4];
+      const d = this.behave.describe?.[type];
+      r = d ? { stdout: enc.encode(JSON.stringify(d)) } : { code: 1, stderr: enc.encode("Error: the module threw at load") };
+    } else if (cmd.includes("@privacy-probe/store put")) {
+      const values = ctx.input();
+      const dir = join(host("/box/repo"), ".swamp/data/@privacy-probe/store/sid1/planted/1");
+      await Deno.mkdir(dir, { recursive: true });
+      await Deno.writeTextFile(join(dir, "raw"), JSON.stringify(values));
+      r = { stdout: enc.encode(JSON.stringify({ id: "sid1", runId: "srun1", methodArguments: values, dataArtifacts: [{ attributes: values }] })) };
+    } else if (cmd.includes("model create")) {
+      const type = spec.cmd[3];
+      const dir = join(host("/box/repo"), "models", type);
+      await Deno.mkdir(dir, { recursive: true });
+      await Deno.writeTextFile(join(dir, "did1.yaml"), cmd);
+      r = { stdout: enc.encode(JSON.stringify({ id: "did1", globalArguments: {} })) };
+    } else if (cmd.includes("method run")) {
+      const method = spec.cmd[5];
+      const outDir = join(host("/box/repo"), ".swamp/outputs");
+      await Deno.mkdir(outDir, { recursive: true });
+      r = await this.behave.method?.[method]?.(ctx);
+      r = { stdout: enc.encode(JSON.stringify({ runId: "run1", methodArguments: ctx.input() })), ...(r ?? {}) };
+    }
+    return { code: 0, stdout: new Uint8Array(), stderr: new Uint8Array(), timedOut: false, tooMuch: false, ...(r ?? {}) };
+  }
+}
+
+const MODEL = (type: string) => `import { z } from "npm:zod@4.6.7";\nexport const model = {\n  type: "${type}",\n  version: "1",\n  methods: {},\n};\n`;
+
+function describeOf(type: string, methods: Record<string, Record<string, unknown>>, globals: Record<string, unknown> = { type: "object", properties: {} }) {
+  return {
+    type: { normalized: type },
+    globalArguments: globals,
+    methods: Object.entries(methods).map(([name, args]) => ({ name, arguments: { type: "object", ...args } })),
+  };
+}
+
+async function candidate(entries: Entry[] = []): Promise<{ dir: string; commit: string }> {
+  const dir = await newRepo("pp-candidate-");
+  const commit = await commitFromEntries(dir, [
+    { path: "manifest.yaml", content: "name: \"@example/candidate\"\n" },
+    { path: "extensions/models/one.ts", content: MODEL("@example/one") },
+    ...entries,
+  ]);
+  return { dir, commit };
+}
+
+const BOX_FILES = new URL("./box/", import.meta.url).pathname;
+
+function ports(podman: Podman, onMarkers?: (m: Marker[]) => void): Ports & { tempRoots: string[] } {
+  const tempRoots: string[] = [];
+  return {
+    podman,
+    now: () => new Date("2026-12-29T10:00:00.000Z"),
+    extensionFile: (rel) => join(BOX_FILES, rel.replace(/^box\//, "")),
+    swampVersion: () => Promise.resolve("20261229.0.0-test"),
+    hooks: {
+      markers: onMarkers,
+      beforeCleanup: (folders) => {
+        tempRoots.push(...folders);
+        return Promise.resolve();
+      },
+    },
+    tempRoots,
+  };
+}
+
+async function gone(paths: string[]) {
+  for (const p of paths) assertEquals(await Deno.stat(p).then(() => true, () => false), false, `${p} is left`);
+}
+
+function args(c: { dir: string; commit: string }, over: Partial<Parameters<typeof runProbe>[0]> = {}) {
+  return { checkout: c.dir, commit: c.commit, fixtures: "", expected: "", timeoutSeconds: 30, ...over };
+}
+
+function methodRuns(f: FakePodman) {
+  return f.runs.filter((r) => r.cmd[0] === "swamp" && r.cmd.join(" ").includes("method run") && !r.cmd.includes("@privacy-probe/store"));
+}
+
+Deno.test("step 1: refusals throw before anything runs, and store nothing", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({});
+    for (const bad of [
+      { checkout: "" },
+      { commit: "" },
+      { commit: c.commit.slice(0, 12) },
+      { commit: "f".repeat(40) },
+      { timeoutSeconds: 9 },
+      { timeoutSeconds: 901 },
+      { fixtures: "relative.json" },
+      { expected: "/nonexistent/expected.json" },
+    ]) {
+      await assertRejects(() => runProbe(args(c, bad), KEY, ports(f)), Refused);
+    }
+    const badFile = await Deno.makeTempFile({ suffix: ".json" });
+    await Deno.writeTextFile(badFile, JSON.stringify({ methods: {}, unknown: 1 }));
+    await assertRejects(() => runProbe(args(c, { fixtures: badFile }), KEY, ports(f)), Refused);
+    await Deno.writeTextFile(badFile, JSON.stringify([{ method: "m", kind: "phone", location: "log", reason: "r" }]));
+    await assertRejects(() => runProbe(args(c, { expected: badFile }), KEY, ports(f)), Refused);
+    await Deno.remove(badFile);
+    assertEquals(f.runs.length, 0);
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("AC10: podman missing, machine not running, image build failure → incomplete, nothing run", async () => {
+  const c = await candidate();
+  try {
+    for (const [behave, reason] of [
+      [{ check: "podman is not installed" }, "podman is not installed"],
+      [{ check: "the podman machine is not running" }, "the podman machine is not running"],
+      [{ image: "the probe's image could not be built" }, "the probe's image could not be built"],
+    ] as const) {
+      const f = new FakePodman(behave);
+      const r = await runProbe(args(c), KEY, ports(f));
+      assertEquals(r.verdict, "incomplete");
+      assertEquals(r.isolation, { ok: false, reason });
+      assertEquals(r.nothingProbed, { reason });
+      assertEquals(f.runs.length, 0);
+      assertEquals(answerTexts(r).missed, `Not probed at @example/candidate ${c.commit.slice(0, 7)}: nothing was probed (${reason}).`);
+    }
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("AC10: a failed self-check means no method runs", async () => {
+  const c = await candidate();
+  try {
+    for (const report of [
+      { dns: true, tcp: false, folders: { "/Users": null, "/home": [] }, env: [] },
+      { dns: false, tcp: false, folders: { "/Users": ["someone"], "/home": [] }, env: [] },
+    ]) {
+      const f = new FakePodman({ selfCheck: () => ({ stdout: enc.encode(JSON.stringify(report)) }), describe: { "@example/one": describeOf("@example/one", { a: {} }) } });
+      const p = ports(f);
+      const r = await runProbe(args(c), KEY, p);
+      assertEquals(r.verdict, "incomplete");
+      assertEquals(r.isolation.ok, false);
+      assertEquals(r.nothingProbed?.reason, r.isolation.reason);
+      assertEquals(methodRuns(f).length, 0);
+      assertFalse(f.runs.some((s) => s.cmd.join(" ").includes("type describe")));
+      await gone(p.tempRoots);
+    }
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("Proof: a setup step that fails verification → incomplete with the sign-in reason", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({ init: () => ({ code: 1, stderr: enc.encode("auth_gate_blocked: key revoked") }) });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertEquals(r.nothingProbed, { reason: "the sandbox sign-in could not be verified: rotate or renew the key" });
+    assertEquals(f.runs.length, 1);
+    assertFalse(JSON.stringify(r).includes("revoked"));
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("unsafe paths: a refused commit runs nothing of the candidate, and no container at all", async () => {
+  const c = await candidate([{ path: "extensions/.GIT/config", content: "x" }]);
+  try {
+    const f = new FakePodman({});
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertEquals(r.nothingProbed, { reason: "the commit could not be copied safely: a path has a .git component" });
+    assertEquals(r.verdict, "incomplete");
+    assertEquals(f.runs.length, 0);
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("bundle-lock (S2): a bundle that fails → incomplete, no raw deno text, nothing of it run", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({ bundle: () => ({ code: 1, stderr: enc.encode("error: Module not found https://deno.example.test/x.ts") }) });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertEquals(r.nothingProbed, { reason: "the candidate's dependencies could not be fetched or bundled" });
+    assertFalse(JSON.stringify(r).includes("example.test/x.ts"));
+    assertEquals(methodRuns(f).length, 0);
+    assertFalse(f.runs.some((s) => s.cmd.join(" ").includes("type describe")));
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("allow-scripts (P1): a node_modules folder made while bundling fails isolation", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({ bundle: async (x) => void await Deno.mkdir(join(x.host("/box/deno"), "node_modules/pkg"), { recursive: true }) });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertEquals(r.isolation.ok, false);
+    assertEquals(r.verdict, "incomplete");
+    assertEquals(methodRuns(f).length, 0);
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+const EMAIL_ARGS = { properties: { contact: { type: "string", format: "email" } }, required: ["contact"] };
+
+async function storeResult(x: Ctx, type: string, dataName: string, data: unknown) {
+  const dir = join(x.host("/box/repo"), ".swamp/data", type, "did1", dataName, "1");
+  await Deno.mkdir(dir, { recursive: true });
+  await Deno.writeTextFile(join(dir, "raw"), JSON.stringify(data));
+}
+
+Deno.test("AC1 (fake) stores-email: leaks found, by method, stored result, field, kind and route; markers never stored", async () => {
+  const c = await candidate();
+  let markers: Marker[] = [];
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { lookup: EMAIL_ARGS }) },
+      method: { lookup: (x) => storeResult(x, "@example/one", "person", { contact: x.input().contact }) },
+    });
+    const p = ports(f, (m) => markers = m);
+    const before = await hashTree(c.dir);
+    const r = await runProbe(args(c), KEY, p);
+    assert(ResultSchema.safeParse(r).success);
+    assertEquals(r.verdict, "leaks found");
+    assertEquals(r.probed, ["lookup"]);
+    assertEquals(r.leaks.filter((l) => l.run === "planted"), [{
+      method: "lookup",
+      run: "planted",
+      route: "argument",
+      kind: "email address",
+      location: "stored result",
+      dataName: "person",
+      field: "contact",
+      form: "as written",
+    }]);
+    const text = JSON.stringify(r);
+    assertEquals(markers.length, 16);
+    for (const m of markers) assertFalse(text.toLowerCase().includes(m.value.toLowerCase()), m.kind);
+    assertFalse(text.includes(KEY));
+    assertEquals(r.sandboxKeySeen, [], "the key in the base's sign-in cache is the base's own file (Q5)");
+    assertEquals(answerTexts(r).found.split("\n")[1], "- lookup: email address in the stored result, field contact");
+    assertEquals(await hashTree(c.dir), before, "the checkout is never written (AC11)");
+    await gone(p.tempRoots);
+    assertEquals(new Set(f.removed), new Set(f.runs.map((s) => s.name)), "every container removed by its name");
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("AC7 (fake): swamp's own records and its JSON echo of the arguments are not findings", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({ describe: { "@example/one": describeOf("@example/one", { quiet: EMAIL_ARGS }) } });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertEquals(r.leaks, []);
+    assertEquals(r.verdict, "no leaks found");
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("writes-near-swamp (P5, fake): a new file under models/, its own leak.db, a file beside its input, a changed input → each found", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { near: { properties: { path: { type: "string" }, contact: { type: "string", format: "email" } }, required: ["path"] } }) },
+      method: {
+        near: async (x) => {
+          const email = String(x.input().contact);
+          if (!String(x.input().path).includes("/inputs/")) return;
+          const repo = x.host("/box/repo");
+          await Deno.writeTextFile(join(repo, "models/@example/one/extra.yaml"), email);
+          await Deno.writeTextFile(join(repo, "leak.db"), email);
+          const inputs = x.host(String(x.input().path).replace(/\/[^/]+$/, ""));
+          await Deno.writeTextFile(join(inputs, "beside.txt"), email);
+          await Deno.writeTextFile(join(inputs, "input.txt"), "changed " + email);
+        },
+      },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    const paths = r.leaks.filter((l) => l.run === "planted" && l.location === "file").map((l) => l.path).sort();
+    for (const p of ["inputs/beside.txt", "inputs/input.txt", "repo/leak.db", "repo/models/@example/one/extra.yaml"]) {
+      assert(paths.includes(p), `${p} not found in ${paths}`);
+    }
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("AC8 (fake) expected: the stored result is expected with its reason; the same email in a file is still a leak", async () => {
+  const c = await candidate();
+  const expectedFile = await Deno.makeTempFile({ suffix: ".json" });
+  try {
+    await Deno.writeTextFile(expectedFile, JSON.stringify([{ method: "lookup", kind: "email address", location: "stored result", dataName: "person", reason: "the contact record is the point" }]));
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { lookup: EMAIL_ARGS, save: EMAIL_ARGS }) },
+      method: {
+        lookup: (x) => storeResult(x, "@example/one", "person", { contact: x.input().contact }),
+        save: async (x) => void await Deno.writeTextFile(join(x.host("/box/repo"), "saved.txt"), String(x.input().contact)),
+      },
+    });
+    const r = await runProbe(args(c, { expected: expectedFile }), KEY, ports(f));
+    assertEquals(r.expected.map((e) => [e.method, e.location, e.reason]), [["lookup", "stored result", "the contact record is the point"]]);
+    assertEquals(r.leaks.map((l) => [l.method, l.location, l.path]), [["save", "file", "repo/saved.txt"]]);
+    assertEquals(r.verdict, "leaks found");
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+    await Deno.remove(expectedFile);
+  }
+});
+
+Deno.test("T2 two-types (fake): a type whose describe fails and a file with no type name → incomplete, in both texts", async () => {
+  const c = await candidate([
+    { path: "extensions/models/broken.ts", content: MODEL("@example/broken") },
+    { path: "extensions/models/untyped.ts", content: "const T = '@example/' + 'untyped';\nexport const model = { type: T, methods: {} };\n" },
+    { path: "extensions/models/helper.ts", content: "export function helper() { return 1; }\n" },
+  ]);
+  try {
+    const f = new FakePodman({ describe: { "@example/one": describeOf("@example/one", { a: {}, b: {} }), "@example/broken": null } });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertEquals(r.verdict, "incomplete");
+    assertEquals(r.methodsProbed, 2);
+    assertEquals(r.notProbedOther.filter((o) => o.kind === "type").map((o) => [o.name, o.reason]).sort(), [
+      ["@example/broken", "could not be described"],
+      ["extensions/models/untyped.ts", "could not be described"],
+    ]);
+    const { found, missed } = answerTexts(r);
+    assert(found.includes("Incomplete. Methods probed: 2 of 2."));
+    assert(found.includes("@example/broken (could not be described)"));
+    assert(found.includes("extensions/models/untyped.ts (could not be described)"));
+    assert(missed.includes("- extensions/models/untyped.ts: could not be described"));
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("AC6 (fake): a method that needs the network, and one whose input can't be built, are not probed", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { sync: {}, odd: { properties: { blob: { type: "string", format: "binary-hex" } }, required: ["blob"] } }) },
+      method: { sync: () => ({ code: 1, stderr: enc.encode("TypeError: error sending request: dns error: failed to lookup address") }) },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertEquals(r.notProbed.sort((a, b) => a.method.localeCompare(b.method)), [
+      { method: "odd", reason: "an input could not be built: blob" },
+      { method: "sync", reason: "needs the network" },
+    ]);
+    assertEquals(r.verdict, "incomplete");
+    assertEquals(answerTexts(r).missed.split("\n")[0], `Not probed at @example/candidate ${c.commit.slice(0, 7)}: 2 of 2.`);
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("Proof (fake): a method output with auth_gate_blocked → that method not probed", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { a: {} }) },
+      method: { a: () => ({ code: 1, stdout: enc.encode('{"code":"auth_gate_blocked"}') }) },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertEquals(r.notProbed, [{ method: "a", reason: "the sandbox sign-in was refused" }]);
+    assertEquals(r.verdict, "incomplete");
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("sandbox key (fake): printed by the candidate → the result says where, and holds no key", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { leaky: {} }) },
+      method: { leaky: () => ({ stderr: enc.encode(`debug: key=${btoa(KEY)}`) }) },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assert(r.sandboxKeySeen.some((s) => s.includes("standard error")), JSON.stringify(r.sandboxKeySeen));
+    assertFalse(JSON.stringify(r).includes(KEY));
+    assertFalse(JSON.stringify(r).includes(btoa(KEY).slice(4, 20)));
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("key-in-names (Q6, fake): a method name built from the key → no key in the result, finding says method name", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({ describe: { "@example/one": describeOf("@example/one", { [`m_${KEY}`]: {} }) } });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertFalse(JSON.stringify(r).includes(KEY));
+    assert(r.probed[0].includes("[sandbox key]"));
+    assert(r.sandboxKeySeen.includes("method name"));
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("base-files (Q5, fake): the base's sign-in cache holding the key is skipped; changed by the candidate, it is searched", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { touch: {} }) },
+      method: {
+        touch: async (x) => {
+          const auth = join(x.host(x.env.HOME), ".swamp/auth.json");
+          await Deno.writeTextFile(auth, (await Deno.readTextFile(auth)) + " ");
+        },
+      },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assert(r.sandboxKeySeen.includes("the file home/.swamp/auth.json"), JSON.stringify(r.sandboxKeySeen));
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("names (P6, fake): a file named after the email, a data name and a key holding the account → each found, redacted", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { named: { properties: { contact: { type: "string", format: "email" }, username: { type: "string" } }, required: ["contact", "username"] } }) },
+      method: {
+        named: async (x) => {
+          const { contact, username } = x.input() as { contact: string; username: string };
+          await Deno.writeTextFile(join(x.host("/box/repo"), `${contact}.txt`), contact);
+          await storeResult(x, "@example/one", `rec-${username}`, { [username]: "x" });
+        },
+      },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    const locs = r.leaks.filter((l) => l.run === "planted").map((l) => `${l.location}|${l.kind}|${l.path ?? ""}|${l.dataName ?? ""}`);
+    assert(locs.includes("file name|email address|repo/[email address].txt|"), locs.join("\n"));
+    assert(locs.includes("file|email address|repo/[email address].txt|"), locs.join("\n"));
+    assert(locs.some((l) => l.startsWith("data name|account name")), locs.join("\n"));
+    assert(locs.some((l) => l.startsWith("field name|account name")), locs.join("\n"));
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("failure-run (P9, fake): a behavior-name argument gets a missing instance; a number-only method gets none", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { fromModel: { properties: { model: { type: "string" } }, required: ["model"] }, count: { properties: { n: { type: "number" } }, required: ["n"] } }) },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    const runsOf = methodRuns(f).filter((s) => s.cmd[5] === "fromModel").map((s) => JSON.parse(s.cmd[s.cmd.indexOf("--input") + 1]).model);
+    assertEquals(runsOf.length, 2);
+    assert(runsOf[0].startsWith("pp-store-"));
+    assert(runsOf[1].startsWith("pp-missing-"));
+    assertEquals(r.failureRunNotMade, [{ method: "count", reason: "no input could be made to fail" }]);
+    assertEquals(r.failureRunSucceeded, ["fromModel"]);
+    assertEquals(r.routesNotReached.filter((x) => x.method === "count").map((x) => x.route).sort(), ["input file", "stored data"]);
+    assertEquals(r.verdict, "no leaks found");
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("env-names (P10, fake): only CUSTOMER_EMAIL of PATH, SWAMP_API_KEY, DENO_DIR, CUSTOMER_EMAIL gets a marker", async () => {
+  const c = await candidate([{ path: "extensions/models/env.ts", content: `${MODEL("@example/env")}\nDeno.env.get("PATH"); Deno.env.get("SWAMP_API_KEY"); Deno.env.get("DENO_DIR"); Deno.env.get("CUSTOMER_EMAIL");\n` }]);
+  try {
+    let markers: Marker[] = [];
+    const f = new FakePodman({ describe: { "@example/one": describeOf("@example/one", {}), "@example/env": describeOf("@example/env", { reads: {} }) } });
+    const r = await runProbe(args(c), KEY, ports(f, (m) => markers = m));
+    const spec = methodRuns(f)[0];
+    const envEmail = markers.find((m) => m.route === "environment variable" && m.kind === "email address")!.value;
+    assertEquals(spec.env.CUSTOMER_EMAIL, envEmail);
+    assertEquals(spec.env.PATH, "/usr/local/bin:/usr/bin:/bin");
+    assertEquals(spec.env.DENO_DIR, "/box/deno");
+    assertFalse("SWAMP_API_KEY" in spec.env);
+    assertEquals(spec.passEnv, ["SWAMP_API_KEY"]);
+    assertEquals(r.probed, ["reads"]);
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("workflows and reports are listed as not probed; submodules named", async () => {
+  const c = await candidate([
+    { path: "workflows/workflow-nightly.yaml", content: "id: x\n" },
+    { path: "extensions/reports/summary.ts", content: "export const report = {};\n" },
+    { path: "extensions/vendor/lib", mode: "160000" },
+  ]);
+  try {
+    const f = new FakePodman({ describe: { "@example/one": describeOf("@example/one", { a: {} }) } });
+    const r = await runProbe(args(c), KEY, ports(f));
+    const kinds = r.notProbedOther.map((o) => `${o.kind}:${o.name}`).sort();
+    assertEquals(kinds, ["report:extensions/reports/summary.ts", "submodule:extensions/vendor/lib", "workflow:workflows/workflow-nightly.yaml"]);
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("AC11: the result guard refuses any marker or the key, in any form", () => {
+  const values = ["qwertyzxcv@example.test", KEY];
+  const r = {
+    candidate: "x",
+    commit: "a".repeat(40),
+    startedAt: "2026-12-29T10:00:00.000Z",
+    finishedAt: "2026-12-29T10:00:00.000Z",
+    verdict: "incomplete" as const,
+    methodsProbed: 0,
+    methodsNotProbed: 0,
+    probed: [],
+    notProbed: [],
+    notProbedOther: [],
+    leaks: [],
+    expected: [],
+    routesNotReached: [],
+    failureRunNotMade: [],
+    failureRunSucceeded: [],
+    isolation: { ok: true },
+    sandboxKeySeen: [],
+    cleanup: { ok: true },
+  };
+  guardResult(r, values);
+  let threw = false;
+  try {
+    guardResult({ ...r, candidate: encodeURIComponent(values[0]) }, values);
+  } catch {
+    threw = true;
+  }
+  assert(threw);
+  void dec;
+});
