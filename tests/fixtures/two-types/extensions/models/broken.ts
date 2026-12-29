@@ -1,0 +1,24 @@
+import { z } from "npm:zod@4.6.7";
+
+type Ctx = {
+  writeResource: (spec: string, name: string, data: Record<string, unknown>) => Promise<{ name: string }>;
+  readModelData: (name: string, spec?: string) => Promise<Array<{ attributes?: unknown }>>;
+  repoDir: string;
+};
+
+if (!Deno.env.get("PP_NEVER_SET")) throw new Error("this model throws at load");
+
+export const model = {
+  type: "@example/two-types-broken",
+  version: "2026.1.1.1",
+  resources: {},
+  methods: {
+    c: {
+      description: "fixture method c",
+      arguments: z.object({}),
+      execute: async (args: Record<string, any>, context: Ctx) => {
+        console.log("c");
+      },
+    },
+  },
+};

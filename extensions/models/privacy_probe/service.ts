@@ -103,7 +103,9 @@ export interface Ports {
   /** Test hooks: the markers once made (AC11), and the boxes before cleanup (AC9). */
   hooks?: {
     markers?: (markers: Marker[]) => void;
-    beforeCleanup?: (folders: string[]) => Promise<void>;
+    beforeCleanup?: (folders: string[], containers: string[]) => Promise<void>;
+    /** A run's box, before it is removed: for the tests that read what a fixture left (AC9). */
+    afterRun?: (box: string, method: string, run: "planted" | "failure") => Promise<void>;
   };
 }
 
@@ -345,7 +347,7 @@ export async function runProbe(
   try {
     await stages(p, fixtures);
   } finally {
-    await ports.hooks?.beforeCleanup?.([...p.folders]);
+    await ports.hooks?.beforeCleanup?.([...p.folders], [...p.containers]);
   }
   const cleanup = await cleanUp(p);
   return makeResult(p, expected, startedAt, ports.now().toISOString(), cleanup);
@@ -941,6 +943,7 @@ async function oneRun(
       swampRecords: new Set(swampRecordPaths({ definitions, runs })),
     });
   }
+  await p.ports.hooks?.afterRun?.(box, m.label, run);
   await removeTree(box);
   return { problem, succeeded };
 }

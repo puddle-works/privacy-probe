@@ -1,0 +1,9 @@
+[
+  {
+    "method": "lookup",
+    "kind": "email address",
+    "location": "stored result",
+    "dataName": "person",
+    "reason": "the contact record is what the method is for"
+  }
+]

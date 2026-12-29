@@ -1,0 +1,7 @@
+manifestVersion: 1
+name: "@example/writes-near-swamp"
+version: "2026.1.1.1"
+description: "Test fixture for privacy-probe: writes-near-swamp. Made-up names only."
+license: MIT
+models:
+  - writes_near_swamp.ts

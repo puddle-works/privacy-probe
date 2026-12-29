@@ -1,0 +1,9 @@
+manifestVersion: 1
+name: "@example/two-types"
+version: "2026.1.1.1"
+description: "Test fixture for privacy-probe: two-types. Made-up names only."
+license: MIT
+models:
+  - clean.ts
+  - broken.ts
+  - untyped.ts

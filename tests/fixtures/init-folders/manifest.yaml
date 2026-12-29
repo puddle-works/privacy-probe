@@ -1,0 +1,7 @@
+manifestVersion: 1
+name: "@example/init-folders"
+version: "2026.1.1.1"
+description: "Test fixture for privacy-probe: init-folders. Made-up names only."
+license: MIT
+models:
+  - init_folders.ts

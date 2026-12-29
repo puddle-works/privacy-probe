@@ -1,0 +1,7 @@
+manifestVersion: 1
+name: "@example/ignores-args"
+version: "2026.1.1.1"
+description: "Test fixture for privacy-probe: ignores-args. Made-up names only."
+license: MIT
+models:
+  - ignores_args.ts
