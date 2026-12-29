@@ -1,0 +1,30 @@
+id: a0c244ab-d906-45e6-a5e1-8391e92ebb28
+name: "@puddleworks/privacy-probe-missed"
+description: "Answer which methods the last privacy probe missed, from the latest stored result."
+version: 1
+tags:
+  maxReruns: "3"
+  maxWallClock: "1m"
+  puddlerouterRecipe: '{"id":"privacy-probe-missed","extension":"@puddleworks/privacy-probe","pattern":"^which methods did the last privacy probe miss(?: ?[?.!]+)?$","dataName":"answer","inputs":{},"template":"{missed}","source":{"url":"http://127.0.0.1:3002/requests/e551d08f-e219-4a98-91a3-487e2f51d2c7","version":2}}'
+
+inputs:
+  type: object
+  properties: {}
+  required: []
+
+jobs:
+  - name: main
+    description: "Answer which methods the last privacy probe missed, from the latest stored result."
+    dependsOn: []
+    weight: 0
+    steps:
+      - name: latest
+        description: "Write the two agreed answers from the latest stored result; the recipe reads missed. Calls no model and starts nothing."
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+        task:
+          type: model_method
+          modelIdOrName: privacy-probe-model
+          methodName: latest
+          inputs: {}

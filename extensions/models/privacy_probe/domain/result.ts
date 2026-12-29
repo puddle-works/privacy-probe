@@ -92,7 +92,11 @@ export const ExpectedLeakSchema = LeakSchema.extend({ reason: z.string() })
 export type ExpectedLeak = z.infer<typeof ExpectedLeakSchema>;
 
 /** The verdicts. */
-export const VERDICTS = ["leaks found", "no leaks found", "incomplete"] as const;
+export const VERDICTS = [
+  "leaks found",
+  "no leaks found",
+  "incomplete",
+] as const;
 /** A verdict. */
 export type Verdict = typeof VERDICTS[number];
 
@@ -106,7 +110,9 @@ export const ResultSchema = z.object({
   methodsProbed: z.number().int().min(0),
   methodsNotProbed: z.number().int().min(0),
   probed: z.array(z.string()),
-  notProbed: z.array(z.object({ method: z.string(), reason: z.string() }).strict()),
+  notProbed: z.array(
+    z.object({ method: z.string(), reason: z.string() }).strict(),
+  ),
   notProbedOther: z.array(
     z.object({
       kind: z.enum(OTHER_KINDS),

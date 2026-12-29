@@ -1,0 +1,30 @@
+id: 3769dd17-7a49-4616-aafd-512d8586debc
+name: "@puddleworks/privacy-probe-found"
+description: "Answer what the last privacy probe found, from the latest stored result."
+version: 1
+tags:
+  maxReruns: "3"
+  maxWallClock: "1m"
+  puddlerouterRecipe: '{"id":"privacy-probe-found","extension":"@puddleworks/privacy-probe","pattern":"^what did the last privacy probe find(?: ?[?.!]+)?$","dataName":"answer","inputs":{},"template":"{found}","source":{"url":"http://127.0.0.1:3002/requests/e551d08f-e219-4a98-91a3-487e2f51d2c7","version":2}}'
+
+inputs:
+  type: object
+  properties: {}
+  required: []
+
+jobs:
+  - name: main
+    description: "Answer what the last privacy probe found, from the latest stored result."
+    dependsOn: []
+    weight: 0
+    steps:
+      - name: latest
+        description: "Write the two agreed answers from the latest stored result; the recipe reads found. Calls no model and starts nothing."
+        dependsOn: []
+        weight: 0
+        allowFailure: false
+        task:
+          type: model_method
+          modelIdOrName: privacy-probe-model
+          methodName: latest
+          inputs: {}

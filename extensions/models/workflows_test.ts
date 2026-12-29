@@ -32,3 +32,42 @@ Deno.test("every workflow has its own UUID id", async () => {
   assert(ids.length > 0, "no workflows found");
   assertEquals(new Set(ids).size, ids.length, "two workflows share an id");
 });
+
+Deno.test("each agreed phrase has its own recipe workflow: one model_method step calling latest, no each or empty (P7)", async () => {
+  const phrases: Record<string, string> = {
+    "workflow-privacy-probe-found.yaml": "what did the last privacy probe find",
+    "workflow-privacy-probe-missed.yaml": "which methods did the last privacy probe miss",
+  };
+  const templates: Record<string, string> = {
+    "workflow-privacy-probe-found.yaml": "{found}",
+    "workflow-privacy-probe-missed.yaml": "{missed}",
+  };
+  for (const [file, phrase] of Object.entries(phrases)) {
+    const wf = parse(await Deno.readTextFile(new URL(file, dir))) as {
+      tags: Record<string, string>;
+      jobs: Array<{ steps: Array<{ task: { type: string; methodName: string; modelIdOrName: string } }> }>;
+    };
+    const recipe = JSON.parse(wf.tags.puddlerouterRecipe);
+    assertEquals(recipe.template, templates[file]);
+    assertEquals(recipe.dataName, "answer");
+    assertEquals("each" in recipe, false);
+    assertEquals("empty" in recipe, false);
+    assert(new RegExp(recipe.pattern).test(phrase), `${file} does not match its phrase`);
+    const other = Object.values(phrases).find((p) => p !== phrase)!;
+    assertEquals(new RegExp(recipe.pattern).test(other), false, `${file} matches the other phrase`);
+    const steps = wf.jobs.flatMap((j) => j.steps);
+    assertEquals(steps.length, 1);
+    assertEquals(steps[0].task.type, "model_method");
+    assertEquals(steps[0].task.methodName, "latest");
+    assertEquals(steps[0].task.modelIdOrName, "privacy-probe-model");
+  }
+});
+
+Deno.test("the entry workflow runs probe with the run form's inputs", async () => {
+  const wf = parse(await Deno.readTextFile(new URL("workflow-privacy-probe.yaml", dir))) as {
+    jobs: Array<{ steps: Array<{ task: { methodName: string; inputs: Record<string, string> } }> }>;
+  };
+  const task = wf.jobs[0].steps[0].task;
+  assertEquals(task.methodName, "probe");
+  assertEquals(Object.keys(task.inputs).sort(), ["checkout", "commit", "expected", "fixtures", "timeoutSeconds"]);
+});

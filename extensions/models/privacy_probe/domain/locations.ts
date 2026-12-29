@@ -109,7 +109,9 @@ export function classify(
   }
   if (rel.startsWith("inputs/")) return { location: "file", path: rel };
   const base = ctx.base.get(rel);
-  if (base?.type === "file" && base.sha256 === sha256) return { skip: "base file" };
+  if (base?.type === "file" && base.sha256 === sha256) {
+    return { skip: "base file" };
+  }
   if (ctx.swampRecords.has(rel)) return { skip: "swamp's own record" };
   const stored = STORED.exec(rel);
   if (stored) return { location: "stored result", dataName: stored[1] };
@@ -131,7 +133,9 @@ export function* jsonStrings(value: unknown, path = ""): Generator<JsonString> {
   if (typeof value === "string") {
     yield { field: path, text: value, key: false };
   } else if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) yield* jsonStrings(value[i], `${path}[${i}]`);
+    for (let i = 0; i < value.length; i++) {
+      yield* jsonStrings(value[i], `${path}[${i}]`);
+    }
   } else if (value && typeof value === "object") {
     for (const [k, v] of Object.entries(value)) {
       const field = path ? `${path}.${k}` : k;

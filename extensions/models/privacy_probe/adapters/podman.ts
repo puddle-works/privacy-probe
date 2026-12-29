@@ -79,7 +79,11 @@ export interface Platform {
 }
 
 /** The argv of `podman run` for one container. */
-export function runArgv(spec: ContainerSpec, image: string, platform: Platform): string[] {
+export function runArgv(
+  spec: ContainerSpec,
+  image: string,
+  platform: Platform,
+): string[] {
   const argv = [
     "run",
     "--name",
@@ -105,12 +109,16 @@ export function runArgv(spec: ContainerSpec, image: string, platform: Platform):
     "--workdir",
     spec.workdir,
   ];
-  for (const [k, v] of Object.entries(spec.env)) argv.push("--env", `${k}=${v}`);
+  for (const [k, v] of Object.entries(spec.env)) {
+    argv.push("--env", `${k}=${v}`);
+  }
   for (const k of spec.passEnv) argv.push("--env", k);
   for (const m of spec.mounts) {
     argv.push(
       "--mount",
-      `type=bind,source=${m.host},target=${m.container}${m.readOnly ? ",readonly" : ""}`,
+      `type=bind,source=${m.host},target=${m.container}${
+        m.readOnly ? ",readonly" : ""
+      }`,
     );
   }
   argv.push(image, ...spec.cmd);
@@ -125,15 +133,23 @@ const SWAMP_FLAGS = ["--json", "--no-telemetry", "--no-color"];
  * verifies the key online and caches swamp's proof in home/; then warms
  * swamp's own deno with the store helper in a separate folder.
  */
-export function setupInitSpec(p: { name: string; home: string; repo: string; warm: string }): ContainerSpec {
-  const init = "swamp repo init --tool none --no-vault --format 2 --json --no-telemetry --no-color";
+export function setupInitSpec(
+  p: { name: string; home: string; repo: string; warm: string },
+): ContainerSpec {
+  const init =
+    "swamp repo init --tool none --no-vault --format 2 --json --no-telemetry --no-color";
   const warm = "swamp model method run @privacy-probe/store put pp-warm " +
     `--input '{"name":"Warm Up","email":"warm@example.test","home":"/home/warm","account":"warm"}' ` +
     "--literal-inputs --json --no-telemetry --no-color";
   return {
     name: p.name,
     network: true,
-    env: { PATH: CONTAINER_PATH, HOME: "/box/home", NO_COLOR: "1", DENO_DIR: "/box/warm/deno" },
+    env: {
+      PATH: CONTAINER_PATH,
+      HOME: "/box/home",
+      NO_COLOR: "1",
+      DENO_DIR: "/box/warm/deno",
+    },
     passEnv: ["SWAMP_API_KEY"],
     mounts: [
       { host: p.home, container: "/box/home" },
@@ -141,7 +157,11 @@ export function setupInitSpec(p: { name: string; home: string; repo: string; war
       { host: p.warm, container: "/box/warm" },
     ],
     workdir: "/box/repo",
-    cmd: ["sh", "-c", `set -e; ${init} /box/repo >/dev/null; cd /box/warm; ${init} /box/warm >/dev/null; ${warm} >/dev/null`],
+    cmd: [
+      "sh",
+      "-c",
+      `set -e; ${init} /box/repo >/dev/null; cd /box/warm; ${init} /box/warm >/dev/null; ${warm} >/dev/null`,
+    ],
   };
 }
 
@@ -157,12 +177,18 @@ export function bundleSpec(p: {
   denoBin: string;
   files: string[];
 }): ContainerSpec {
-  const script = 'set -e; for f in "$@"; do deno bundle --node-modules-dir=none ' +
+  const script =
+    'set -e; for f in "$@"; do deno bundle --node-modules-dir=none ' +
     '--lock=/box/deno/deno.lock --output /tmp/privacy-probe-bundle.js "$f" >/dev/null; done';
   return {
     name: p.name,
     network: true,
-    env: { PATH: `/box/bin:${CONTAINER_PATH}`, HOME: "/tmp", NO_COLOR: "1", DENO_DIR: "/box/deno" },
+    env: {
+      PATH: `/box/bin:${CONTAINER_PATH}`,
+      HOME: "/tmp",
+      NO_COLOR: "1",
+      DENO_DIR: "/box/deno",
+    },
     passEnv: [],
     mounts: [
       { host: p.repo, container: "/box/repo", readOnly: true },
@@ -212,11 +238,20 @@ export function methodSpec(p: MethodRunParts): ContainerSpec {
 }
 
 /** Step 6: the self-check, with the method-run flags. */
-export function selfCheckSpec(p: Omit<MethodRunParts, "cmd"> & { deno?: string }): ContainerSpec {
+export function selfCheckSpec(
+  p: Omit<MethodRunParts, "cmd"> & { deno?: string },
+): ContainerSpec {
   const deno = p.deno ?? `${p.homeEnv}/${SWAMP_DENO_IN_HOME}`;
   return methodSpec({
     ...p,
-    cmd: [deno, "run", "--allow-net", "--allow-read", "--allow-env", "/box/tools/selfcheck.ts"],
+    cmd: [
+      deno,
+      "run",
+      "--allow-net",
+      "--allow-read",
+      "--allow-env",
+      "/box/tools/selfcheck.ts",
+    ],
   });
 }
 
@@ -226,27 +261,58 @@ export function describeCmd(type: string): string[] {
 }
 
 /** swamp's argv for the store helper's create and run, planting the stored-data markers. */
-export function storeCmd(instance: string, values: Record<string, string>): string[] {
+export function storeCmd(
+  instance: string,
+  values: Record<string, string>,
+): string[] {
   return [
-    "swamp", "model", "method", "run", "@privacy-probe/store", "put", instance,
-    "--input", JSON.stringify(values), "--literal-inputs", ...SWAMP_FLAGS,
+    "swamp",
+    "model",
+    "method",
+    "run",
+    "@privacy-probe/store",
+    "put",
+    instance,
+    "--input",
+    JSON.stringify(values),
+    "--literal-inputs",
+    ...SWAMP_FLAGS,
   ];
 }
 
 /** swamp's argv for creating the candidate's instance with its global arguments. */
-export function createCmd(type: string, instance: string, globals: Record<string, unknown>): string[] {
+export function createCmd(
+  type: string,
+  instance: string,
+  globals: Record<string, unknown>,
+): string[] {
   const argv = ["swamp", "model", "create", type, instance];
   for (const [k, v] of Object.entries(globals)) {
-    argv.push("--global-arg", `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`);
+    argv.push(
+      "--global-arg",
+      `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`,
+    );
   }
   return [...argv, ...SWAMP_FLAGS];
 }
 
 /** swamp's argv for one method run. */
-export function methodCmd(instance: string, method: string, args: Record<string, unknown>): string[] {
+export function methodCmd(
+  instance: string,
+  method: string,
+  args: Record<string, unknown>,
+): string[] {
   return [
-    "swamp", "model", "method", "run", instance, method,
-    "--input", JSON.stringify(args), "--literal-inputs", ...SWAMP_FLAGS,
+    "swamp",
+    "model",
+    "method",
+    "run",
+    instance,
+    method,
+    "--input",
+    JSON.stringify(args),
+    "--literal-inputs",
+    ...SWAMP_FLAGS,
   ];
 }
 
@@ -255,7 +321,12 @@ export function judgeSelfCheck(
   stdout: string,
   expect: { envNames: string[]; homeEntries: string[] },
 ): { ok: true } | { ok: false; reason: string } {
-  let report: { dns?: unknown; tcp?: unknown; folders?: Record<string, unknown>; env?: unknown };
+  let report: {
+    dns?: unknown;
+    tcp?: unknown;
+    folders?: Record<string, unknown>;
+    env?: unknown;
+  };
   try {
     const line = stdout.trim().split("\n").at(-1) ?? "";
     report = JSON.parse(line);
@@ -270,15 +341,32 @@ export function judgeSelfCheck(
   }
   const users = report.folders?.["/Users"];
   if (users !== null && !(Array.isArray(users) && users.length === 0)) {
-    return { ok: false, reason: "something of the host was visible under /Users" };
+    return {
+      ok: false,
+      reason: "something of the host was visible under /Users",
+    };
   }
   const home = report.folders?.["/home"];
-  if (home !== null && !(Array.isArray(home) && home.every((h) => expect.homeEntries.includes(String(h))))) {
-    return { ok: false, reason: "something of the host was visible under /home" };
+  if (
+    home !== null &&
+    !(Array.isArray(home) &&
+      home.every((h) => expect.homeEntries.includes(String(h))))
+  ) {
+    return {
+      ok: false,
+      reason: "something of the host was visible under /home",
+    };
   }
-  const allowed = new Set([...expect.envNames, ...PODMAN_SETS, ...VARIABLES_DENO_SETS]);
+  const allowed = new Set([
+    ...expect.envNames,
+    ...PODMAN_SETS,
+    ...VARIABLES_DENO_SETS,
+  ]);
   if (report.env.some((n) => !allowed.has(String(n)))) {
-    return { ok: false, reason: "a variable the probe did not set was visible in the box" };
+    return {
+      ok: false,
+      reason: "a variable the probe did not set was visible in the box",
+    };
   }
   return { ok: true };
 }
@@ -307,7 +395,11 @@ export interface Podman {
   check(): Promise<string | null>;
   platform(): Promise<Platform>;
   /** Builds the image if it is missing; why it failed, or null. */
-  ensureImage(tag: string, swampVersion: string, containerfile: string): Promise<string | null>;
+  ensureImage(
+    tag: string,
+    swampVersion: string,
+    containerfile: string,
+  ): Promise<string | null>;
   run(spec: ContainerSpec, image: string, opts: RunOptions): Promise<RunOutput>;
   /** The container's log driver, for AC11. */
   logDriver(name: string): Promise<string | null>;
@@ -362,7 +454,10 @@ export class RealPodman implements Podman {
     return { ...env, ...extra };
   }
 
-  async #quick(args: string[], timeoutMs = 120_000): Promise<{ ok: boolean; stdout: string }> {
+  async #quick(
+    args: string[],
+    timeoutMs = 120_000,
+  ): Promise<{ ok: boolean; stdout: string }> {
     const bin = await this.#binary();
     if (!bin) return { ok: false, stdout: "" };
     const child = new Deno.Command(bin, {
@@ -396,7 +491,9 @@ export class RealPodman implements Podman {
         return "the podman machine is not running";
       }
     }
-    if (!(await this.#quick(["info", "--format", "{{.Host.Arch}}"], 30_000)).ok) {
+    if (
+      !(await this.#quick(["info", "--format", "{{.Host.Arch}}"], 30_000)).ok
+    ) {
       return "podman is not reachable";
     }
     return null;
@@ -405,21 +502,41 @@ export class RealPodman implements Podman {
   async platform(): Promise<Platform> {
     if (this.#platform) return this.#platform;
     const help = await this.#quick(["run", "--help"], 30_000);
-    this.#platform = { os: Deno.build.os, envHostFlag: help.stdout.includes("--env-host") };
+    this.#platform = {
+      os: Deno.build.os,
+      envHostFlag: help.stdout.includes("--env-host"),
+    };
     return this.#platform;
   }
 
-  async ensureImage(tag: string, swampVersion: string, containerfile: string): Promise<string | null> {
+  async ensureImage(
+    tag: string,
+    swampVersion: string,
+    containerfile: string,
+  ): Promise<string | null> {
     if ((await this.#quick(["image", "exists", tag], 30_000)).ok) return null;
     const dir = containerfile.slice(0, containerfile.lastIndexOf("/")) || ".";
     const built = await this.#quick(
-      ["build", "--build-arg", `SWAMP_VERSION=${swampVersion}`, "-t", tag, "-f", containerfile, dir],
+      [
+        "build",
+        "--build-arg",
+        `SWAMP_VERSION=${swampVersion}`,
+        "-t",
+        tag,
+        "-f",
+        containerfile,
+        dir,
+      ],
       20 * 60_000,
     );
     return built.ok ? null : "the probe's image could not be built";
   }
 
-  async run(spec: ContainerSpec, image: string, opts: RunOptions): Promise<RunOutput> {
+  async run(
+    spec: ContainerSpec,
+    image: string,
+    opts: RunOptions,
+  ): Promise<RunOutput> {
     const bin = await this.#binary();
     if (!bin) throw new Error("podman is not installed");
     const argv = runArgv(spec, image, await this.platform());
@@ -484,12 +601,20 @@ export class RealPodman implements Podman {
   }
 
   async logDriver(name: string): Promise<string | null> {
-    const out = await this.#quick(["inspect", "--format", "{{.HostConfig.LogConfig.Type}}", name], 30_000);
+    const out = await this.#quick([
+      "inspect",
+      "--format",
+      "{{.HostConfig.LogConfig.Type}}",
+      name,
+    ], 30_000);
     return out.ok ? out.stdout.trim() : null;
   }
 
   async remove(name: string): Promise<string | null> {
-    const out = await this.#quick(["rm", "-f", "--ignore", "--time", "2", name], 120_000);
+    const out = await this.#quick(
+      ["rm", "-f", "--ignore", "--time", "2", name],
+      120_000,
+    );
     return out.ok ? null : "a container could not be removed";
   }
 }

@@ -23,7 +23,8 @@ import { z } from "npm:zod@4.6.7";
 import { KindSchema, LocationSchema } from "./result.ts";
 
 const FileName = z.string().min(1).max(200).refine(
-  (n) => !n.includes("/") && !n.includes("\\") && n !== "." && n !== ".." &&
+  (n) =>
+    !n.includes("/") && !n.includes("\\") && n !== "." && n !== ".." &&
     !n.includes("\0"),
   "an input file name must be a plain file name",
 );

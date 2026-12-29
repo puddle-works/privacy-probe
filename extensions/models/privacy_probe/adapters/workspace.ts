@@ -18,8 +18,12 @@ export const COPIED_FILES = ["manifest.yaml", "deno.json", "deno.lock"];
 
 /** sha256 of bytes, as hex. */
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    bytes as Uint8Array<ArrayBuffer>,
+  );
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
 }
 
 /** sha256 of a file's bytes. */
@@ -40,7 +44,10 @@ export function selectEntries(entries: TreeEntry[]): {
       continue;
     }
     const top = e.path.split("/")[0];
-    if (COPIED_FILES.includes(e.path) || (COPIED_FOLDERS.includes(top) && e.path.includes("/"))) {
+    if (
+      COPIED_FILES.includes(e.path) ||
+      (COPIED_FOLDERS.includes(top) && e.path.includes("/"))
+    ) {
       copy.push(e);
     }
   }
@@ -113,7 +120,9 @@ export async function writeCommit(
     const recorded = init.files.get(e.path);
     if (recorded === undefined) continue;
     const st = await lstatOrNull(join(repo, e.path));
-    if (!st || !st.isFile || st.isSymlink) return "a file name is already taken";
+    if (!st || !st.isFile || st.isSymlink) {
+      return "a file name is already taken";
+    }
     if ((await sha256File(join(repo, e.path))) !== recorded) {
       return "a file name is already taken";
     }
@@ -123,7 +132,9 @@ export async function writeCommit(
   const folders = new Set<string>();
   for (const e of blobs) {
     const parts = e.path.split("/");
-    for (let i = 1; i < parts.length; i++) folders.add(parts.slice(0, i).join("/"));
+    for (let i = 1; i < parts.length; i++) {
+      folders.add(parts.slice(0, i).join("/"));
+    }
   }
   const ordered = [...folders].sort((a, b) =>
     a.split("/").length - b.split("/").length || (a < b ? -1 : 1)
@@ -145,7 +156,11 @@ export async function writeCommit(
     const mode = e.mode === "100755" ? 0o755 : 0o644;
     let file: Deno.FsFile;
     try {
-      file = await Deno.open(join(repo, e.path), { write: true, createNew: true, mode });
+      file = await Deno.open(join(repo, e.path), {
+        write: true,
+        createNew: true,
+        mode,
+      });
     } catch (err) {
       if (isExists(err)) return "a file name is already taken";
       throw err;
@@ -180,7 +195,13 @@ export async function makeBase(): Promise<{
   const base = join(root, "base");
   await Deno.mkdir(base);
   for (const d of ["home", "repo", "deno"]) await Deno.mkdir(join(base, d));
-  return { root, base, home: join(base, "home"), repo: join(base, "repo"), deno: join(base, "deno") };
+  return {
+    root,
+    base,
+    home: join(base, "home"),
+    repo: join(base, "repo"),
+    deno: join(base, "deno"),
+  };
 }
 
 /** One entry of an lstat walk. */
@@ -206,12 +227,17 @@ export async function* walk(root: string, rel = ""): AsyncGenerator<WalkEntry> {
 }
 
 /** The record of a tree: each regular file by hash, each symlink by its target text. */
-export async function recordTree(root: string): Promise<Map<string, BaseEntry>> {
+export async function recordTree(
+  root: string,
+): Promise<Map<string, BaseEntry>> {
   const out = new Map<string, BaseEntry>();
   for await (const e of walk(root)) {
-    if (e.info.isSymlink) out.set(e.rel, { type: "symlink", target: await Deno.readLink(e.path) });
-    else if (e.info.isDirectory) out.set(e.rel, { type: "dir" });
-    else if (e.info.isFile) out.set(e.rel, { type: "file", sha256: await sha256File(e.path) });
+    if (e.info.isSymlink) {
+      out.set(e.rel, { type: "symlink", target: await Deno.readLink(e.path) });
+    } else if (e.info.isDirectory) out.set(e.rel, { type: "dir" });
+    else if (e.info.isFile) {
+      out.set(e.rel, { type: "file", sha256: await sha256File(e.path) });
+    }
   }
   return out;
 }
@@ -220,7 +246,9 @@ export async function recordTree(root: string): Promise<Map<string, BaseEntry>> 
 export async function readCandidateFiles(root: string): Promise<Uint8Array[]> {
   const out: Uint8Array[] = [];
   for await (const e of walk(root)) {
-    if (e.info.isFile && !e.info.isSymlink) out.push(await Deno.readFile(e.path));
+    if (e.info.isFile && !e.info.isSymlink) {
+      out.push(await Deno.readFile(e.path));
+    }
   }
   return out;
 }
@@ -240,12 +268,22 @@ export async function copyTree(from: string, to: string): Promise<void> {
 }
 
 /** Writes a new file in a box: create-new, its parent folders made as real folders. */
-export async function writeNew(root: string, rel: string, bytes: Uint8Array): Promise<void> {
+export async function writeNew(
+  root: string,
+  rel: string,
+  bytes: Uint8Array,
+): Promise<void> {
   const parent = dirname(join(root, rel));
   await Deno.mkdir(parent, { recursive: true });
   const st = await Deno.lstat(parent);
-  if (!st.isDirectory || st.isSymlink) throw new Error("a box folder is not a real folder");
-  const file = await Deno.open(join(root, rel), { write: true, createNew: true, mode: 0o644 });
+  if (!st.isDirectory || st.isSymlink) {
+    throw new Error("a box folder is not a real folder");
+  }
+  const file = await Deno.open(join(root, rel), {
+    write: true,
+    createNew: true,
+    mode: 0o644,
+  });
   try {
     await file.write(bytes);
   } finally {
@@ -254,7 +292,10 @@ export async function writeNew(root: string, rel: string, bytes: Uint8Array): Pr
 }
 
 /** A file's bytes in chunks. */
-export async function* readChunks(path: string, size = CHUNK_SIZE): AsyncGenerator<Uint8Array> {
+export async function* readChunks(
+  path: string,
+  size = CHUNK_SIZE,
+): AsyncGenerator<Uint8Array> {
   const file = await Deno.open(path, { read: true });
   try {
     const buf = new Uint8Array(size);
@@ -284,7 +325,9 @@ export async function removeTree(path: string): Promise<string | null> {
     if (err instanceof Deno.errors.NotFound) return null;
     try {
       for await (const e of walk(path)) {
-        if (e.info.isDirectory && !e.info.isSymlink) await Deno.chmod(e.path, 0o700);
+        if (e.info.isDirectory && !e.info.isSymlink) {
+          await Deno.chmod(e.path, 0o700);
+        }
       }
       await Deno.remove(path, { recursive: true });
       return null;

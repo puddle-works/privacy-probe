@@ -87,7 +87,9 @@ function needlesFor(id: number, value: string): Needle[] {
     if (needles.some((n) => n.text === t && n.caseless === caseless)) return;
     needles.push({ id, form, text: t, caseless });
   };
-  if (value.includes("/")) add("JSON-escaped", value.replaceAll("/", "\\/"), true);
+  if (value.includes("/")) {
+    add("JSON-escaped", value.replaceAll("/", "\\/"), true);
+  }
   add(
     "JSON-escaped",
     [...value].map((c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"))
@@ -200,7 +202,11 @@ export function redact(
   const hits = new Map<string, Hit>();
   for (const n of s.needles) {
     const hay = n.caseless ? lower : text;
-    for (let at = hay.indexOf(n.text); at >= 0; at = hay.indexOf(n.text, at + 1)) {
+    for (
+      let at = hay.indexOf(n.text);
+      at >= 0;
+      at = hay.indexOf(n.text, at + 1)
+    ) {
       spans.push({ start: at, end: at + n.text.length, id: n.id });
       const form: Form = n.exact
         ? (text.startsWith(n.exact, at) ? "as written" : "other letter case")

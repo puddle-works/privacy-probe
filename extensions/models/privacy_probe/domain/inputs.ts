@@ -48,7 +48,13 @@ type Schema = Record<string, unknown>;
 const UNBUILDABLE = Symbol("unbuildable");
 type Value = unknown | typeof UNBUILDABLE;
 
-const BEHAVIOR_WORDS = new Set(["model", "behavior", "source", "from", "instance"]);
+const BEHAVIOR_WORDS = new Set([
+  "model",
+  "behavior",
+  "source",
+  "from",
+  "instance",
+]);
 
 function words(name: string): string[] {
   return name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(
@@ -159,16 +165,21 @@ class Builder {
       ? schema.exclusiveMaximum
       : undefined;
     if (min !== undefined && v < min) v = min;
-    if (xmin !== undefined && v <= xmin) v = integer ? Math.floor(xmin) + 1 : xmin + 1;
+    if (xmin !== undefined && v <= xmin) {
+      v = integer ? Math.floor(xmin) + 1 : xmin + 1;
+    }
     if (max !== undefined && v > max) v = max;
     if (xmax !== undefined && v >= xmax) {
-      v = integer ? Math.ceil(xmax) - 1 : ((min ?? xmin ?? xmax - 1) + xmax) / 2;
+      v = integer
+        ? Math.ceil(xmax) - 1
+        : ((min ?? xmin ?? xmax - 1) + xmax) / 2;
     }
     if (integer) v = Math.ceil(v);
     if (typeof schema.multipleOf === "number" && schema.multipleOf > 0) {
       v = Math.ceil(v / schema.multipleOf) * schema.multipleOf;
     }
-    const ok = (min === undefined || v >= min) && (max === undefined || v <= max) &&
+    const ok = (min === undefined || v >= min) &&
+      (max === undefined || v <= max) &&
       (xmin === undefined || v > xmin) && (xmax === undefined || v < xmax);
     return ok ? v : UNBUILDABLE;
   }
@@ -190,7 +201,10 @@ class Builder {
       }
     }
     if (Array.isArray(schema.allOf) && schema.allOf.length) {
-      const merged = Object.assign({}, ...schema.allOf.map((s) => resolve(s as Schema, this.root)));
+      const merged = Object.assign(
+        {},
+        ...schema.allOf.map((s) => resolve(s as Schema, this.root)),
+      );
       return this.value(name, merged, path, top);
     }
     const type = Array.isArray(schema.type) ? schema.type[0] : schema.type;
@@ -209,7 +223,10 @@ class Builder {
         const items = (schema.items && typeof schema.items === "object")
           ? schema.items as Schema
           : { type: "string" };
-        const count = Math.max(1, typeof schema.minItems === "number" ? schema.minItems : 1);
+        const count = Math.max(
+          1,
+          typeof schema.minItems === "number" ? schema.minItems : 1,
+        );
         const out: unknown[] = [];
         for (let i = 0; i < count; i++) {
           const v = this.value(name, items, `${path}[${i}]`, null);
@@ -227,9 +244,15 @@ class Builder {
   }
 
   /** Builds an object; at the top, `fixture` values win and fields are tracked. */
-  object(schema: Schema, prefix: string, fixture: Record<string, unknown> | null): Value {
+  object(
+    schema: Schema,
+    prefix: string,
+    fixture: Record<string, unknown> | null,
+  ): Value {
     const props = (schema.properties ?? {}) as Record<string, Schema>;
-    const required = new Set(Array.isArray(schema.required) ? schema.required as string[] : []);
+    const required = new Set(
+      Array.isArray(schema.required) ? schema.required as string[] : [],
+    );
     const out: Record<string, unknown> = {};
     const atTop = fixture !== null;
     for (const [name, prop] of Object.entries(props)) {
@@ -238,7 +261,9 @@ class Builder {
         out[name] = fixture[name];
         continue;
       }
-      if (this.opts.refuseSensitive && resolve(prop, this.root).sensitive === true) {
+      if (
+        this.opts.refuseSensitive && resolve(prop, this.root).sensitive === true
+      ) {
         if (required.has(name)) {
           this.missing ||= path;
           return UNBUILDABLE;
@@ -271,7 +296,9 @@ export function buildFromSchema(
 ): Built {
   const b = new Builder(schema, ctx, opts);
   const v = b.object(schema, "", opts.fixture ?? {});
-  if (v === UNBUILDABLE) return { ok: false, field: b.missing || "(arguments)" };
+  if (v === UNBUILDABLE) {
+    return { ok: false, field: b.missing || "(arguments)" };
+  }
   return {
     ok: true,
     values: v as Record<string, unknown>,
@@ -281,7 +308,10 @@ export function buildFromSchema(
 }
 
 /** Replaces the marker placeholders in every string of a fixture value. */
-export function fillPlaceholders(value: unknown, markers: Record<Kind, string>): unknown {
+export function fillPlaceholders(
+  value: unknown,
+  markers: Record<Kind, string>,
+): unknown {
   if (typeof value === "string") {
     let out = value;
     for (const [placeholder, kind] of Object.entries(PLACEHOLDERS)) {
@@ -289,7 +319,9 @@ export function fillPlaceholders(value: unknown, markers: Record<Kind, string>):
     }
     return out;
   }
-  if (Array.isArray(value)) return value.map((v) => fillPlaceholders(v, markers));
+  if (Array.isArray(value)) {
+    return value.map((v) => fillPlaceholders(v, markers));
+  }
   if (value && typeof value === "object") {
     return Object.fromEntries(
       Object.entries(value).map(([k, v]) => [k, fillPlaceholders(v, markers)]),
@@ -309,7 +341,9 @@ export function failureValues(
 ): Record<string, unknown> | null {
   if (built.pathFields.length) {
     const out = { ...built.values };
-    for (const f of built.pathFields) out[f] = `${names.homeArg}/${names.missing}`;
+    for (const f of built.pathFields) {
+      out[f] = `${names.homeArg}/${names.missing}`;
+    }
     return out;
   }
   if (built.behaviorFields.length) {

@@ -44,7 +44,9 @@ export const model = {
             data: Record<string, unknown>,
           ) => Promise<{ name: string }>;
         },
-      ) => ({ dataHandles: [await context.writeResource("planted", "planted", args)] }),
+      ) => ({
+        dataHandles: [await context.writeResource("planted", "planted", args)],
+      }),
     },
   },
 };

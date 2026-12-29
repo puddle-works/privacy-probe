@@ -15,9 +15,9 @@ export const MAX_LINES = 20;
 function when(iso: string): string {
   const d = new Date(iso);
   const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${
-    p(d.getUTCHours())
-  }:${p(d.getUTCMinutes())} UTC`;
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${
+    p(d.getUTCDate())
+  } ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`;
 }
 
 function where(l: Leak): string {
@@ -51,7 +51,10 @@ function where(l: Leak): string {
 function capped(lines: string[]): string[] {
   const unique = [...new Set(lines)];
   if (unique.length <= MAX_LINES) return unique;
-  return [...unique.slice(0, MAX_LINES), `… and ${unique.length - MAX_LINES} more`];
+  return [
+    ...unique.slice(0, MAX_LINES),
+    `… and ${unique.length - MAX_LINES} more`,
+  ];
 }
 
 function verdictText(r: Result): string {
@@ -61,22 +64,29 @@ function verdictText(r: Result): string {
 }
 
 /** The `found` and `missed` texts for the latest stored result, or the empty text. */
-export function answerTexts(r: Result | null): { found: string; missed: string } {
+export function answerTexts(
+  r: Result | null,
+): { found: string; missed: string } {
   if (!r) return { found: EMPTY_ANSWER, missed: EMPTY_ANSWER };
   const short = r.commit.slice(0, 7);
-  const head = `Last privacy probe: ${r.candidate} at ${short}, ${when(r.startedAt)}.`;
+  const head = `Last privacy probe: ${r.candidate} at ${short}, ${
+    when(r.startedAt)
+  }.`;
   if (r.nothingProbed) {
     const why = r.nothingProbed.reason;
     return {
       found: `${head} Incomplete: nothing was probed (${why}).`,
-      missed: `Not probed at ${r.candidate} ${short}: nothing was probed (${why}).`,
+      missed:
+        `Not probed at ${r.candidate} ${short}: nothing was probed (${why}).`,
     };
   }
   const total = r.methodsProbed + r.methodsNotProbed;
   const types = r.notProbedOther.filter((o) => o.kind === "type");
 
   const found = [
-    `${head} ${verdictText(r)}. Methods probed: ${r.methodsProbed} of ${total}.`,
+    `${head} ${
+      verdictText(r)
+    }. Methods probed: ${r.methodsProbed} of ${total}.`,
     ...capped(r.leaks.map((l) => `- ${l.method}: ${l.kind} in ${where(l)}`)),
   ];
   const missedItems = [

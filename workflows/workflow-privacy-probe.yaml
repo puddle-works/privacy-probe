@@ -38,7 +38,7 @@ jobs:
     dependsOn: []
     weight: 0
     steps:
-      - name: run
+      - name: probe
         description: "One stored result per probe: the candidate's name and the commit, when it ran, the verdict (leaks found, no leaks found, or incomplete) and how many methods were probed and not probed. Each leak names the method, the input route the marker went in by (argument, input file, environment variable or stored data), the marker kind (person name, email address, home-folder path or account name), the location it came out in (standard output, standard error, a stored result with its data name and field, a report, a log, or a file written in the workspace, by its path in the workspace) and the form it was found in (as written, other letter case, JSON-escaped, URL-encoded or base64). Outputs on the expected list are listed as expected with their reason. Each method not probed is listed with its reason, and any workflows or reports the candidate has are listed as not probed. When isolation cannot be set up, nothing of the candidate runs and the result says why, with the verdict incomplete. When the sandbox key turns up in anything the candidate wrote, the result says where, without its value. Marker values, the sandbox key and the candidate's output are never stored. Asked for the latest probe, it answers from the latest stored result alone and calls no model."
         dependsOn: []
         weight: 0
@@ -46,7 +46,7 @@ jobs:
         task:
           type: model_method
           modelIdOrName: privacy-probe-model
-          methodName: run
+          methodName: probe
           inputs:
             checkout: ${{ inputs.checkout }}
             commit: ${{ inputs.commit }}

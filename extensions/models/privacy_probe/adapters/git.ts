@@ -58,7 +58,11 @@ async function gitIn(
       ...args,
     ],
     clearEnv: true,
-    env: { PATH: Deno.env.get("PATH") ?? "/usr/bin:/bin", ...GIT_ENV, ...extraEnv },
+    env: {
+      PATH: Deno.env.get("PATH") ?? "/usr/bin:/bin",
+      ...GIT_ENV,
+      ...extraEnv,
+    },
     stdin: input ? "piped" : "null",
     stdout: "piped",
     stderr: "null",
@@ -86,14 +90,24 @@ export async function checkCommit(
   if (!checkout) return "the checkout is empty";
   if (!isAbsolute(checkout)) return "the checkout must be an absolute path";
   try {
-    if (!(await Deno.stat(checkout)).isDirectory) return "the checkout is not a folder";
+    if (!(await Deno.stat(checkout)).isDirectory) {
+      return "the checkout is not a folder";
+    }
   } catch {
     return "the checkout does not exist";
   }
-  const bare = await gitIn(checkout, ["rev-parse", "--is-bare-repository"], extraEnv);
+  const bare = await gitIn(
+    checkout,
+    ["rev-parse", "--is-bare-repository"],
+    extraEnv,
+  );
   if (!bare.ok) return "the checkout is not a git checkout";
   if (text(bare.stdout) !== "true") {
-    const top = await gitIn(checkout, ["rev-parse", "--show-toplevel"], extraEnv);
+    const top = await gitIn(
+      checkout,
+      ["rev-parse", "--show-toplevel"],
+      extraEnv,
+    );
     const toplevel = top.ok ? text(top.stdout) : "";
     const real = await Deno.realPath(checkout);
     if (!toplevel || (await Deno.realPath(toplevel)) !== real) {
@@ -104,7 +118,10 @@ export async function checkCommit(
   if (!/^[0-9a-f]{40}$/.test(commit)) {
     return "the commit must be the full 40-character commit ID";
   }
-  if (!(await gitIn(checkout, ["cat-file", "-e", `${commit}^{commit}`], extraEnv)).ok) {
+  if (
+    !(await gitIn(checkout, ["cat-file", "-e", `${commit}^{commit}`], extraEnv))
+      .ok
+  ) {
     return "the commit is not in the checkout";
   }
   const listed = await listTree(checkout, commit, extraEnv);
@@ -117,7 +134,9 @@ export async function checkCommit(
       extraEnv,
       new TextEncoder().encode(blobs.join("\n") + "\n"),
     );
-    if (!check.ok || /\bmissing\b/.test(text(check.stdout))) return NOT_ALL_OBJECTS;
+    if (!check.ok || /\bmissing\b/.test(text(check.stdout))) {
+      return NOT_ALL_OBJECTS;
+    }
   }
   return null;
 }
@@ -127,7 +146,13 @@ async function listTree(
   commit: string,
   extraEnv: Record<string, string>,
 ): Promise<TreeEntry[] | null> {
-  const out = await gitIn(checkout, ["ls-tree", "-r", "-z", "--full-tree", commit], extraEnv);
+  const out = await gitIn(checkout, [
+    "ls-tree",
+    "-r",
+    "-z",
+    "--full-tree",
+    commit,
+  ], extraEnv);
   if (!out.ok) return null;
   const entries: TreeEntry[] = [];
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -137,7 +162,8 @@ async function listTree(
     const record = out.stdout.subarray(start, i);
     start = i + 1;
     const tab = record.indexOf(9);
-    const [mode, type, oid] = new TextDecoder().decode(record.subarray(0, tab)).split(" ");
+    const [mode, type, oid] = new TextDecoder().decode(record.subarray(0, tab))
+      .split(" ");
     let path: string;
     try {
       path = decoder.decode(record.subarray(tab + 1));
@@ -177,7 +203,9 @@ export async function readCommit(
     const nl = buf.indexOf(10, pos);
     if (nl < 0) break;
     const header = new TextDecoder().decode(buf.subarray(pos, nl)).split(" ");
-    if (header[1] === "missing" || header.length < 3) return { refused: NOT_ALL_OBJECTS };
+    if (header[1] === "missing" || header.length < 3) {
+      return { refused: NOT_ALL_OBJECTS };
+    }
     const size = Number(header[2]);
     bytes.set(header[0], buf.slice(nl + 1, nl + 1 + size));
     pos = nl + 1 + size + 1;
