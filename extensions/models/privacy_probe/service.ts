@@ -67,6 +67,8 @@ import {
   classify,
   type DefinitionRecord,
   jsonStrings,
+  type Layout,
+  layoutOf,
   type RunRecord,
   swampHolderPaths,
   swampRecordPaths,
@@ -255,6 +257,8 @@ class Probe {
     reason: "the isolation self-check was not reached",
   };
   methodsKnown = 0;
+  /** The layout repo init made in step 4a; only its records are skipped. */
+  layout: Layout = "files";
   #n = 0;
 
   constructor(
@@ -635,6 +639,8 @@ async function stages(p: Probe, fixtures: Fixtures): Promise<void> {
     return;
   }
   const initRecord = await recordInit(base.repo);
+  // Read before any file of the candidate is written, so the candidate can't choose it.
+  p.layout = layoutOf(initRecord);
 
   const selected = selectEntries(read.entries);
   const refused = await writeCommit(base.repo, selected.copy, initRecord);
@@ -1274,8 +1280,8 @@ async function oneRun(
         }
       }
     }
-  } catch (err) {
-    if (!(err instanceof Unreadable)) throw err;
+  } catch {
+    // Unreadable, or any error a walk doesn't expect (a path too long for the host): this run, never the probe.
     problem = UNREADABLE;
     unreadable = true;
   }
@@ -1319,16 +1325,15 @@ async function oneRun(
     let readProblem: string | undefined;
     try {
       for await (const e of searchWalk(p, box)) files.push(e.rel);
-    } catch (err) {
-      if (!(err instanceof Unreadable)) throw err;
-      readProblem = UNREADABLE;
+    } catch {
+      readProblem = UNREADABLE; // as above: whatever the walk hit, only this run
     }
     const own = { definitions: definitions.filter((d) => d.modelId), runs };
     readProblem ??= await searchBox(p, box, m.label, run, {
       planted,
       base: c.baseRecord,
-      swampRecords: new Set(swampRecordPaths(files, own)),
-      holders: new Set(swampHolderPaths(files, own)),
+      swampRecords: new Set(swampRecordPaths(files, own, p.layout)),
+      holders: new Set(swampHolderPaths(files, own, p.layout)),
       user: c.plant.envMarkers.USER,
     });
     if (readProblem) {
@@ -1357,9 +1362,10 @@ async function searchBox(
   try {
     await searchFiles(p, box, method, run, ctx);
     return undefined;
-  } catch (err) {
-    if (err instanceof Unreadable) return UNREADABLE;
-    throw err;
+  } catch {
+    // Unreadable, or any error reading what the candidate wrote that the search doesn't expect
+    // (a path too long for the host, an I/O error): the run is not probed, and the probe goes on.
+    return UNREADABLE;
   }
 }
 

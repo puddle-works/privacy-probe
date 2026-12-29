@@ -10,8 +10,9 @@
  * two layouts: the files datastore (20261229.170131.0), which the probe's
  * `repo init --format 2` gives on 20261229.185822.0, and the commits datastore
  * (`_read_model_v3/`, `commits/`; 20261229.183410.0), which swamp's default
- * format 3 gives. The box's image follows the host's swamp, so both are kept
- * (ADR 0004). Inside the container the same swamp
+ * format 3 gives. The box's image follows the host's swamp, so both are
+ * known, but only the layout init made in the box (`layoutOf`) is skipped; the
+ * other layout's paths are searched like any file (ADR 0004). Inside the container the same swamp
  * release writes the same repo; a run with the sandbox key confirms that (AC7
  * container test).
  *
@@ -21,31 +22,41 @@
 /** Whether a real swamp run has confirmed the record paths below (on the host; the container run needs the key). */
 export const SWAMP_RECORD_PATHS_CONFIRMED = true;
 
-/** swamp's database files, at the exact paths swamp uses: no `*.db*` glob (P5). */
-export const SWAMP_DATABASES = [
-  "repo/.swamp/data/_catalog.db",
-  "repo/.swamp/data/_catalog.db-shm",
-  "repo/.swamp/data/_catalog.db-wal",
-  "repo/.swamp/_extension_catalog.db",
-  "repo/.swamp/_extension_catalog.db-shm",
-  "repo/.swamp/_extension_catalog.db-wal",
-  "repo/.swamp/run_tracker.db",
-  "repo/.swamp/run_tracker.db-shm",
-  "repo/.swamp/run_tracker.db-wal",
-  // swamp 20261229.183410.0's commits datastore layout.
-  "repo/.swamp/_read_model_v3/_catalog_v3.db",
-  "repo/.swamp/_read_model_v3/_catalog_v3.db-shm",
-  "repo/.swamp/_read_model_v3/_catalog_v3.db-wal",
-  "repo/.swamp/_read_model_v3/_read_model_v3.db",
-  "repo/.swamp/_read_model_v3/_read_model_v3.db-shm",
-  "repo/.swamp/_read_model_v3/_read_model_v3.db-wal",
-  "repo/.swamp/commits/commits.db",
-  "repo/.swamp/commits/commits.db-shm",
-  "repo/.swamp/commits/commits.db-wal",
-  "repo/.swamp/commits/commits-outbox.db",
-  "repo/.swamp/commits/commits-outbox.db-shm",
-  "repo/.swamp/commits/commits-outbox.db-wal",
-];
+/**
+ * The datastore layout of a box's repo: `files` (what the probe's
+ * `repo init --format 2` gives) or `commits` (swamp's format 3). Only the
+ * records of the box's own layout are skipped.
+ */
+export type Layout = "files" | "commits";
+
+/**
+ * The layout `swamp repo init` made, from the record of `repo/` taken right
+ * after step 4a, before any file of the candidate is written: `commits` when
+ * init made `.swamp/commits/`, else `files`.
+ */
+export function layoutOf(init: { folders: Set<string> }): Layout {
+  return init.folders.has(".swamp/commits") ? "commits" : "files";
+}
+
+const withJournals = (db: string) => [db, `${db}-shm`, `${db}-wal`];
+
+/** swamp's database files in each layout, at the exact paths swamp uses: no `*.db*` glob (P5). */
+export const SWAMP_DATABASES: Record<Layout, string[]> = {
+  files: [
+    "repo/.swamp/data/_catalog.db",
+    "repo/.swamp/_extension_catalog.db",
+    "repo/.swamp/run_tracker.db",
+  ].flatMap(withJournals),
+  // The commits datastore (seen on 20261229.183410.0 and 20261229.185822.0).
+  commits: [
+    "repo/.swamp/_extension_catalog.db",
+    "repo/.swamp/run_tracker.db",
+    "repo/.swamp/_read_model_v3/_catalog_v3.db",
+    "repo/.swamp/_read_model_v3/_read_model_v3.db",
+    "repo/.swamp/commits/commits.db",
+    "repo/.swamp/commits/commits-outbox.db",
+  ].flatMap(withJournals),
+};
 
 /** One model instance this run created: its type, the name the probe gave it and swamp's model ID. */
 export interface DefinitionRecord {
@@ -79,14 +90,16 @@ const STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.yaml$/;
 export function swampRecordPaths(
   files: Iterable<string>,
   r: { definitions: DefinitionRecord[]; runs: RunRecord[] },
+  layout: Layout,
 ): string[] {
-  const exact = new Set<string>(SWAMP_DATABASES);
+  const databases = SWAMP_DATABASES[layout];
+  const exact = new Set<string>(databases);
   for (const d of r.definitions) {
     exact.add(`repo/models/${d.type}/${d.name}.yaml`);
     exact.add(`repo/.swamp/definitions-evaluated/${d.type}/${d.name}.yaml`);
     exact.add(`repo/.swamp/auto-definitions/${d.type}/${d.name}.yaml`);
   }
-  const out: string[] = [...SWAMP_DATABASES];
+  const out: string[] = [...databases];
   for (const f of files) {
     if (exact.has(f)) {
       if (!out.includes(f)) out.push(f);
@@ -123,25 +136,32 @@ const FENCE = /^repo\/\.swamp\/commits\/_control\/writer\/fence-(\d{12})$/;
 /**
  * Of the files in a box, swamp's own lock and fence records, which hold
  * `$USER@hostname` (a planted value) as their holder: each of this run's
- * instances' lock at its exact path in either layout
- * (`.swamp/data/TYPE/MODELID/.lock`, `.swamp/commits/data/TYPE/MODELID/.lock`),
- * which a stopped run or `Deno.exit` leaves behind, and the writer's
- * `fence-NNNNNNNNNNNN` files, which every run leaves. They are searched
+ * instances' lock at its exact path in the box's layout
+ * (`.swamp/data/TYPE/MODELID/.lock` in the files layout,
+ * `.swamp/commits/data/TYPE/MODELID/.lock` in the commits layout), which a
+ * stopped run or `Deno.exit` leaves behind, and, in the commits layout only,
+ * the writer's `fence-NNNNNNNNNNNN` files, which every run leaves. They are searched
  * without the holder only when their content is exactly swamp's shape
  * (withoutSwampHolder).
  */
 export function swampHolderPaths(
   files: Iterable<string>,
   r: { definitions: DefinitionRecord[] },
+  layout: Layout,
 ): string[] {
   const locks = new Set<string>();
   for (const d of r.definitions) {
     if (!d.modelId) continue;
-    locks.add(`repo/.swamp/data/${d.type}/${d.modelId}/.lock`);
-    locks.add(`repo/.swamp/commits/data/${d.type}/${d.modelId}/.lock`);
+    locks.add(
+      layout === "files"
+        ? `repo/.swamp/data/${d.type}/${d.modelId}/.lock`
+        : `repo/.swamp/commits/data/${d.type}/${d.modelId}/.lock`,
+    );
   }
   const out: string[] = [];
-  for (const f of files) if (locks.has(f) || FENCE.test(f)) out.push(f);
+  for (const f of files) {
+    if (locks.has(f) || (layout === "commits" && FENCE.test(f))) out.push(f);
+  }
   return out;
 }
 

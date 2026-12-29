@@ -1,5 +1,5 @@
 import { assert, assertEquals } from "jsr:@std/assert@1.0.19";
-import { classify, type ClassifyContext, jsonStrings, SWAMP_RECORD_PATHS_CONFIRMED, swampHolderPaths, swampRecordPaths, withoutSwampHolder } from "./locations.ts";
+import { classify, type ClassifyContext, jsonStrings, layoutOf, SWAMP_RECORD_PATHS_CONFIRMED, swampHolderPaths, swampRecordPaths, withoutSwampHolder } from "./locations.ts";
 
 /**
  * The files a real swamp (20261229.170131.0, files datastore) wrote in a fresh
@@ -59,7 +59,7 @@ function ctx(files: string[] = REAL_RUN_FILES): ClassifyContext {
       ["home/.swamp/auth.json", { type: "file", sha256: "bbb" }],
       ["repo/extensions/models/x.ts", { type: "file", sha256: "ccc" }],
     ]),
-    swampRecords: new Set(swampRecordPaths(files, RECORDS)),
+    swampRecords: new Set(swampRecordPaths(files, RECORDS, "files")),
   };
 }
 
@@ -253,16 +253,16 @@ const RECORDS_V3 = {
 
 Deno.test("locations (round 3): the files swamp 20261229.183410.0 wrote, pinned: records and databases skipped, the rest searched", () => {
   assertEquals(REAL_RUN_FILES_V3.length, 71);
-  const c: ClassifyContext = { ...ctx(), swampRecords: new Set(swampRecordPaths(REAL_RUN_FILES_V3, RECORDS_V3)) };
+  const c: ClassifyContext = { ...ctx(), swampRecords: new Set(swampRecordPaths(REAL_RUN_FILES_V3, RECORDS_V3, "commits")) };
   const skipped = REAL_RUN_FILES_V3.filter((f) => "skip" in classify(f, "x", c));
   assertEquals(skipped.sort(), [...V3_RECORDS].sort());
   // The lock and the fence files are searched, without swamp's holder when they are exactly swamp's shape.
-  assertEquals(swampHolderPaths(REAL_RUN_FILES_V3, RECORDS_V3).sort(), [V3_LOCK, ...V3_FENCES].sort());
+  assertEquals(swampHolderPaths(REAL_RUN_FILES_V3, RECORDS_V3, "commits").sort(), [V3_LOCK, ...V3_FENCES].sort());
   for (const f of [V3_LOCK, ...V3_FENCES]) assertEquals(classify(f, "x", c), { location: "file", path: f });
 });
 
 Deno.test("locations (round 3): databases only at swamp's exact names; a lock only for this run's instances, at the old or the new path", () => {
-  const c: ClassifyContext = { ...ctx(), swampRecords: new Set(swampRecordPaths([], RECORDS_V3)) };
+  const c: ClassifyContext = { ...ctx(), swampRecords: new Set(swampRecordPaths([], RECORDS_V3, "commits")) };
   for (const db of V3_DATABASES) assertEquals(classify(db, "x", c), { skip: "swamp's own record" }, db);
   for (const f of ["repo/.swamp/_read_model_v3/own.db", "repo/.swamp/commits/leak.db", "repo/.swamp/commits/commits.db-journal", "repo/.swamp/_read_model_v3/writers/x.db"]) {
     assertEquals(classify(f, "x", c), { location: "file", path: f }, f);
@@ -279,7 +279,30 @@ Deno.test("locations (round 3): databases only at swamp's exact names; a lock on
     "repo/.swamp/commits/_control/other/fence-000000000012",
     "repo/.swamp/commits/_control/writer/fence-000000000012",
   ];
-  assertEquals(swampHolderPaths(files, RECORDS_V3).sort(), [files[0], files[1], files[8]].sort());
+  assertEquals(swampHolderPaths(files, RECORDS_V3, "commits").sort(), [files[1], files[8]].sort());
+  assertEquals(swampHolderPaths(files, RECORDS_V3, "files"), [files[0]]);
+});
+
+Deno.test("locations (round 4): only the box's own layout's records are skipped; the other layout's are searched", () => {
+  const filesOnly = ["repo/.swamp/data/_catalog.db", "repo/.swamp/data/_catalog.db-shm", "repo/.swamp/data/_catalog.db-wal"];
+  const commitsOnly = V3_DATABASES.filter((f) => f.includes("/_read_model_v3/") || f.includes("/commits/"));
+  const shared = ["repo/.swamp/_extension_catalog.db", "repo/.swamp/run_tracker.db-wal"];
+  assertEquals(commitsOnly.length, 12);
+  for (const [layout, skipped, searched] of [["files", filesOnly, commitsOnly], ["commits", commitsOnly, filesOnly]] as const) {
+    const c: ClassifyContext = { ...ctx(), swampRecords: new Set(swampRecordPaths([], RECORDS_V3, layout)) };
+    for (const f of [...skipped, ...shared]) assertEquals(classify(f, "x", c), { skip: "swamp's own record" }, `${layout}: ${f}`);
+    for (const f of searched) assertEquals(classify(f, "x", c), { location: "file", path: f }, `${layout}: ${f}`);
+  }
+  // The definitions, run records and summaries are at the same paths in both layouts.
+  for (const layout of ["files", "commits"] as const) {
+    assertEquals(swampRecordPaths(V3_RECORDS, RECORDS_V3, layout).filter((f) => !f.endsWith(".db") && !f.includes(".db-")).sort(), V3_RECORDS.filter((f) => !f.endsWith(".db") && !f.includes(".db-")).sort(), layout);
+  }
+  assertEquals(swampHolderPaths([...V3_FENCES, V3_LOCK], RECORDS_V3, "files"), []);
+});
+
+Deno.test("locations (round 4): the layout is the one repo init made, read from the record taken right after it", () => {
+  assertEquals(layoutOf({ folders: new Set([".swamp", ".swamp/data", ".swamp/outputs"]) }), "files");
+  assertEquals(layoutOf({ folders: new Set([".swamp", ".swamp/commits", ".swamp/commits/_blobs"]) }), "commits");
 });
 
 const USER = "qzvxacctmk";

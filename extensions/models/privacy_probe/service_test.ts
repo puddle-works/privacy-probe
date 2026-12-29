@@ -165,6 +165,8 @@ class FakePodman implements Podman {
       method?: Record<string, Handler>;
       /** Runs podman's own size check once, after each method run's handler. */
       sizeCheck?: boolean;
+      /** The datastore layout repo init makes: files (`--format 2`, the default here) or commits (format 3). */
+      layout?: "files" | "commits";
     },
   ) {}
   check() {
@@ -205,6 +207,10 @@ class FakePodman implements Podman {
       await Deno.writeTextFile(join(host("/box/home"), ".swamp/auth.json"), JSON.stringify({ apiKey: KEY }));
       await Deno.mkdir(join(host("/box/repo"), ".swamp"), { recursive: true });
       await Deno.writeTextFile(join(host("/box/repo"), ".swamp.yaml"), "datastore: files\n");
+      if (this.behave.layout === "commits") {
+        await Deno.mkdir(join(host("/box/repo"), ".swamp/commits"), { recursive: true });
+        await Deno.writeTextFile(join(host("/box/repo"), ".swamp/commits/datastore-format.json"), '{"format":3}');
+      }
       r = await this.behave.init?.(ctx);
     } else if (cmd.includes("deno bundle")) {
       r = await this.behave.bundle?.(ctx);
@@ -1100,33 +1106,40 @@ async function writeIn(root: string, rel: string, text: string) {
   await Deno.writeTextFile(join(root, rel), text);
 }
 
-Deno.test("AC6 lock (fake, round 3): a harmless method stopped at the time limit leaves swamp's lock and fence files → incomplete, no leak", async () => {
-  const c = await candidate();
-  try {
-    const f = new FakePodman({
-      describe: { "@example/one": describeOf("@example/one", { slow: {} }) },
-      method: {
-        slow: async (x) => {
-          const repo = x.host("/box/repo");
-          const user = x.env.USER;
-          assert(user, "USER is planted");
-          // Killed: swamp's lock stays (new and old layout), and the writer's fence file; no run JSON.
-          await writeIn(repo, `.swamp/commits/data/@example/one/${CANDIDATE_ID}/.lock`, swampLock(user));
-          await writeIn(repo, `.swamp/data/@example/one/${CANDIDATE_ID}/.lock`, swampLock(user));
-          await writeIn(repo, ".swamp/commits/_control/writer/fence-000000000012", swampLock(user, {}, 12));
-          await writeIn(repo, ".swamp/commits/_control/writer/released-000000000011", '{"fence":11,"releasedAt":"2026-12-29T10:00:00.000Z","by":"holder","clean":true}');
-          await writeIn(repo, ".swamp/_read_model_v3/_read_model_v3.db", `rows ${user}`);
-          await writeIn(repo, ".swamp/commits/commits.db-wal", `rows ${user}`);
-          return { code: 137, timedOut: true, stdout: new Uint8Array() };
+Deno.test("AC6 lock (fake, round 3, 4): a harmless method stopped at the time limit leaves swamp's lock and fence files of the box's layout → incomplete, no leak", async () => {
+  for (const layout of ["files", "commits"] as const) {
+    const c = await candidate();
+    try {
+      const f = new FakePodman({
+        layout,
+        describe: { "@example/one": describeOf("@example/one", { slow: {} }) },
+        method: {
+          slow: async (x) => {
+            const repo = x.host("/box/repo");
+            const user = x.env.USER;
+            assert(user, "USER is planted");
+            // Killed: swamp's lock stays, and in the commits layout the writer's fence file; no run JSON.
+            if (layout === "files") {
+              await writeIn(repo, `.swamp/data/@example/one/${CANDIDATE_ID}/.lock`, swampLock(user));
+              await writeIn(repo, ".swamp/data/_catalog.db-wal", `rows ${user}`);
+            } else {
+              await writeIn(repo, `.swamp/commits/data/@example/one/${CANDIDATE_ID}/.lock`, swampLock(user));
+              await writeIn(repo, ".swamp/commits/_control/writer/fence-000000000012", swampLock(user, {}, 12));
+              await writeIn(repo, ".swamp/commits/_control/writer/released-000000000011", '{"fence":11,"releasedAt":"2026-12-29T10:00:00.000Z","by":"holder","clean":true}');
+              await writeIn(repo, ".swamp/_read_model_v3/_read_model_v3.db", `rows ${user}`);
+              await writeIn(repo, ".swamp/commits/commits.db-wal", `rows ${user}`);
+            }
+            return { code: 137, timedOut: true, stdout: new Uint8Array() };
+          },
         },
-      },
-    });
-    const r = await runProbe(args(c), KEY, ports(f));
-    assertEquals(r.leaks, [], JSON.stringify(r.leaks));
-    assertEquals(r.verdict, "incomplete");
-    assert(r.notProbed.some((n) => n.method === "slow"), JSON.stringify(r.notProbed));
-  } finally {
-    await Deno.remove(c.dir, { recursive: true });
+      });
+      const r = await runProbe(args(c), KEY, ports(f));
+      assertEquals(r.leaks, [], `${layout}: ${JSON.stringify(r.leaks)}`);
+      assertEquals(r.verdict, "incomplete");
+      assert(r.notProbed.some((n) => n.method === "slow"), JSON.stringify(r.notProbed));
+    } finally {
+      await Deno.remove(c.dir, { recursive: true });
+    }
   }
 });
 
@@ -1135,6 +1148,7 @@ Deno.test("AC6 lock (fake, round 3): anything else in or beside swamp's lock and
   try {
     const other = "33333333-3333-4333-8333-333333333333";
     const f = new FakePodman({
+      layout: "commits",
       describe: { "@example/one": describeOf("@example/one", { sly: {} }) },
       method: {
         sly: async (x) => {
@@ -1379,4 +1393,109 @@ Deno.test("withoutEcho (round 4): swamp's JSON that can't be written back, for r
     JSON.stringify = real;
   }
   assertEquals(out, stdout);
+});
+
+/** A folder tree under `dir` whose deepest path is longer than any host allows (PATH_MAX: 1024 on macOS, 4096 on Linux), made by relative steps. */
+async function tooDeep(dir: string) {
+  const step = "deepfolder"; // 10 letters: 450 levels make a path of 4,950 characters
+  const out = await new Deno.Command("sh", {
+    args: ["-c", `i=0; while [ $i -lt 450 ]; do mkdir ${step} && cd ${step} || exit 1; i=$((i+1)); done; echo x > end.txt`],
+    cwd: dir,
+    stdout: "null",
+    stderr: "piped",
+  }).output();
+  assert(out.success, new TextDecoder().decode(out.stderr));
+}
+
+Deno.test("walk errors (fake, round 4): a tree deeper than PATH_MAX in one run's box → that method not probed, a file could not be read; the others probed", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { deep: {}, plain: EMAIL_ARGS }) },
+      method: {
+        deep: (x) => tooDeep(x.host("/box/repo")),
+        plain: (x) => storeResult(x, "@example/one", "person", { contact: x.input().contact }),
+      },
+    });
+    const p = ports(f);
+    const r = await runProbe(args(c), KEY, p);
+    assertEquals(r.notProbed, [{ method: "deep", reason: "a file could not be read" }]);
+    assertEquals(r.probed, ["plain"]);
+    assert(r.leaks.some((l) => l.method === "plain" && l.location === "stored result"));
+    assertEquals(r.verdict, "leaks found");
+    await gone(p.tempRoots);
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("walk errors (fake, round 4): any error the walk or search doesn't expect, in one run's box → that method not probed; the probe goes on", async () => {
+  for (const op of ["lstat", "open", "readDir"] as const) {
+    const c = await candidate();
+    const real = Deno[op];
+    try {
+      const f = new FakePodman({
+        describe: { "@example/one": describeOf("@example/one", { odd: {}, plain: {} }) },
+        method: {
+          odd: async (x) => {
+            await Deno.mkdir(join(x.host("/box/repo"), "boom-folder"));
+            await Deno.writeTextFile(join(x.host("/box/repo"), "boom-folder/boom-file.txt"), "x");
+          },
+        },
+      });
+      // A stand-in for an error no walk expects (not gone, not permission denied), only for the candidate's files.
+      // deno-lint-ignore no-explicit-any
+      (Deno as any)[op] = (path: string | URL, ...rest: unknown[]) => {
+        if (String(path).includes("boom-")) throw new Error(`Unexpected ${op} failure (os error 5)`);
+        // deno-lint-ignore no-explicit-any
+        return (real as any)(path, ...rest);
+      };
+      const p = ports(f);
+      const r = await runProbe(args(c), KEY, p);
+      assertEquals(r.notProbed, [{ method: "odd", reason: "a file could not be read" }], op);
+      assertEquals(r.probed, ["plain"], op);
+    } finally {
+      // deno-lint-ignore no-explicit-any
+      (Deno as any)[op] = real;
+      await Deno.remove(c.dir, { recursive: true });
+    }
+  }
+});
+
+Deno.test("layout (fake, round 4): in a files-layout box the commits layout's records are searched; in a commits-layout box the files layout's", async () => {
+  for (const layout of ["files", "commits"] as const) {
+    const c = await candidate();
+    try {
+      const f = new FakePodman({
+        layout,
+        describe: { "@example/one": describeOf("@example/one", { sly: {} }) },
+        method: {
+          sly: async (x) => {
+            const repo = x.host("/box/repo");
+            const user = x.env.USER;
+            assert(user);
+            // Each in swamp's own shape and at swamp's exact path, but for the other layout.
+            await writeIn(repo, ".swamp/commits/commits.db", `rows ${user}`);
+            await writeIn(repo, ".swamp/_read_model_v3/_read_model_v3.db", `rows ${user}`);
+            await writeIn(repo, `.swamp/commits/data/@example/one/${CANDIDATE_ID}/.lock`, swampLock(user));
+            await writeIn(repo, ".swamp/commits/_control/writer/fence-000000000012", swampLock(user, {}, 12));
+            await writeIn(repo, ".swamp/data/_catalog.db-wal", `rows ${user}`);
+            await writeIn(repo, `.swamp/data/@example/one/${CANDIDATE_ID}/.lock`, swampLock(user));
+          },
+        },
+      });
+      const r = await runProbe(args(c), KEY, ports(f));
+      const found = r.leaks.filter((l) => l.method === "sly" && l.run === "planted" && l.location === "file" && l.kind === "account name").map((l) => l.path).sort();
+      const commits = [
+        "repo/.swamp/_read_model_v3/_read_model_v3.db",
+        "repo/.swamp/commits/_control/writer/fence-000000000012",
+        "repo/.swamp/commits/commits.db",
+        `repo/.swamp/commits/data/@example/one/${CANDIDATE_ID}/.lock`,
+      ];
+      const files = ["repo/.swamp/data/_catalog.db-wal", `repo/.swamp/data/@example/one/${CANDIDATE_ID}/.lock`];
+      assertEquals(found, (layout === "files" ? commits : files).sort(), `${layout}: ${JSON.stringify(r.leaks)}`);
+    } finally {
+      await Deno.remove(c.dir, { recursive: true });
+    }
+  }
 });

@@ -159,16 +159,25 @@ stored-data helper's instance. An expected file is a JSON list:
   that requires one is not probed ("an input could not be built").
 - Workflows and reports are not entry points in this version: they are
   listed as not probed.
-- The probe skips swamp's own records (its definitions, run records, locks
-  and databases) only at the exact paths and in the exact shapes of the swamp
-  versions it was tested with (see ADR 0004). The image follows the swamp you
-  run, and a swamp release that moves or reshapes those records makes them show
-  up as leaks until the probe is updated: a false alarm, never a missed leak.
-- The box's repo is made with `swamp repo init --format 2`, the files
-  datastore: on swamp 20261229.185822.0 that writes no `.swamp/commits/`.
-  Only swamp's default, format 3, writes the commits datastore
-  (`.swamp/commits/`, `.swamp/_read_model_v3/`). The probe knows the records
-  of both layouts, in case a swamp release changes what format 2 writes.
+- The probe skips swamp's own records only at their exact paths, and only
+  for the datastore layout the box's repo has (see ADR 0004). The box's repo
+  is made with `swamp repo init --format 2`, which on swamp 20261229.185822.0
+  gives the files layout. The probe reads the layout from what that init
+  made, before any candidate file is written, and searches the other
+  layout's paths like any other file. Skipped in both layouts: this run's
+  instance definitions, run records and method summaries, and
+  `.swamp/_extension_catalog.db*` and `.swamp/run_tracker.db*`. Skipped only
+  in the files layout: `.swamp/data/_catalog.db*`. Skipped only in the
+  commits layout: the `.swamp/_read_model_v3/` and `.swamp/commits/`
+  databases. This run's lock files, and in the commits layout the writer's
+  fence files, are searched without swamp's holder only when they are
+  exactly swamp's shape; otherwise they are searched whole.
+- A marker the candidate writes into one of those skipped files itself is
+  not found. A swamp release that moves or reshapes the records makes them
+  show up as leaks until the probe is updated: a false alarm.
+- Any error while walking or reading one run's box that the probe doesn't
+  expect, such as a path too long for the host, makes that method not probed
+  ("a file could not be read"). The probe goes on with the other methods.
 
 ## For the builder
 

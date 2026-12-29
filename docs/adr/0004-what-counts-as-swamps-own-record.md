@@ -13,15 +13,15 @@ out (AC7). A candidate could also write into the same folders.
 ## Decision
 
 Only the paths swamp gives this run's own instances are skipped, never globs
-over other names. Two layouts are kept, each as a real swamp wrote it in a
-fresh repo on the host with made-up fixtures and `--no-telemetry`, under
-`repo/`: the files datastore (seen on 20261229.170131.0) and the commits
-datastore, with `.swamp/_read_model_v3/` and `.swamp/commits/` (seen on
-20261229.183410.0).
+over other names, and only for the datastore layout the box's repo really
+has. Two layouts are known, each as a real swamp wrote it in a fresh repo on
+the host with made-up fixtures and `--no-telemetry`, under `repo/`: the files
+datastore (seen on 20261229.170131.0) and the commits datastore, with
+`.swamp/_read_model_v3/` and `.swamp/commits/` (seen on 20261229.183410.0).
 
 Which layout a box gets depends on how its repo is made, not only on the
-swamp release. The probe makes it with `swamp repo init --tool none
---no-vault --format 2`. On 20261229.185822.0 (checked on the host) that
+swamp release. The probe makes it in step 4a with `swamp repo init --tool
+none --no-vault --format 2`. On 20261229.185822.0 (checked on the host) that
 gives the files layout: no `.swamp/commits/`, no `.swamp/_read_model_v3/`,
 and no `datastore:` entry in `.swamp.yaml`, before and after method runs.
 Only the default, `--format 3`, makes `.swamp/commits/` (with
@@ -33,15 +33,15 @@ don't say whether that repo was made with `--format 2`, and that release
 can't be run again here, so it is not known whether `--format 2` gave the
 commits layout on it.
 
-Both layouts are still covered, for three reasons. The box's image follows
-the host's swamp, and a release may change what `--format 2` writes, or stop
-offering it, without the probe changing. A box in a layout the probe doesn't
-know shows every swamp record as a leak (a false alarm in every method), while
-covering a layout the box doesn't have costs only its exact paths. And the
-cost is the same as for swamp's other database paths: a candidate file at one
-of those exact paths, such as `.swamp/commits/commits.db` in a files-layout
-box, is taken for swamp's own and not searched. No glob is added for either
-layout.
+The box's layout is read from the record of `repo/` taken right after 4a's
+init, before any file of the candidate is written (`layoutOf`): the commits
+layout when init made `.swamp/commits/`, else the files layout. Nothing the
+candidate writes can change it. Both layouts are known because the box's
+image follows the host's swamp, and a release may change what `--format 2`
+writes; the other layout's paths are searched like any other file, so a
+marker at `.swamp/commits/commits.db` in a files-layout box is found.
+
+Skipped in both layouts, at these exact paths:
 
 - each definition by the instance's name: `models/TYPE/NAME.yaml`,
   `.swamp/definitions-evaluated/TYPE/NAME.yaml`, and for the stored-data
@@ -52,12 +52,21 @@ layout.
 - swamp's method summaries, stored as data of the instance:
   `.swamp/data/TYPE/MODELID/report-swamp-method-summary/N/{raw,metadata.yaml}`,
   its `latest`, and the same for `report-swamp-method-summary-json`;
-- swamp's database files at their exact paths: `.swamp/data/_catalog.db*`,
-  `.swamp/_extension_catalog.db*`, `.swamp/run_tracker.db*`, and in the
-  commits layout `.swamp/_read_model_v3/_catalog_v3.db*`,
-  `.swamp/_read_model_v3/_read_model_v3.db*`, `.swamp/commits/commits.db*`
-  and `.swamp/commits/commits-outbox.db*` (each with `-shm` and `-wal`): no
-  `*.db` glob, so a candidate's own `leak.db` is searched.
+- the databases `.swamp/_extension_catalog.db*` and `.swamp/run_tracker.db*`.
+
+Skipped in the files layout only: `.swamp/data/_catalog.db*`. Skipped in the
+commits layout only: `.swamp/_read_model_v3/_catalog_v3.db*`,
+`.swamp/_read_model_v3/_read_model_v3.db*`, `.swamp/commits/commits.db*` and
+`.swamp/commits/commits-outbox.db*`. Each database is skipped with its `-shm`
+and `-wal` and nothing else: no `*.db` glob, so a candidate's own `leak.db`
+is searched.
+
+What is left: a skipped path is skipped whatever is in it, so a candidate
+that writes a marker into exactly one of these files of its own box (its
+instance's definition, a run record, a summary, or one of the box layout's
+databases) is not found there. A swamp release that moves or reshapes these
+records makes them show up as leaks until the probe is updated: a false
+alarm in every method.
 
 The model ID is read from the definition swamp wrote for the instance
 (`models/TYPE/NAME.yaml`, or the helper's auto-definition), never from
@@ -66,9 +75,11 @@ standard output, which the candidate shares: a method that prints a made-up
 
 swamp's lock and fence records hold `$USER@hostname` as their `holder`, and
 `$USER` is a planted marker. Each of this run's instances' lock at its exact
-path (`.swamp/data/TYPE/MODELID/.lock`, as round 3's reviewer saw on
-20261229.173551.0, and `.swamp/commits/data/TYPE/MODELID/.lock` on
-20261229.183410.0), which a killed run or `Deno.exit` leaves behind, and the
+path for the box's layout (in the files layout
+`.swamp/data/TYPE/MODELID/.lock`, as round 3's reviewer saw on
+20261229.173551.0; in the commits layout
+`.swamp/commits/data/TYPE/MODELID/.lock`, seen on 20261229.183410.0), which a
+killed run or `Deno.exit` leaves behind, and, in the commits layout only, the
 writer's `.swamp/commits/_control/writer/fence-NNNNNNNNNNNN` files, which
 every run leaves, are searched without their holder only when their content
 is exactly swamp's shape: one JSON object with only swamp's keys (`holder`,
@@ -100,7 +111,10 @@ A type's describe output is read the same way: only its last object, up to
 4 MiB; a type whose describe JSON is larger could not be described. Parsed
 JSON and folder trees are walked with an explicit stack, never by recursion,
 so data the candidate nested 100,000 deep can't stop the probe; argument
-schemas are built at most 32 levels deep and 10,000 values per schema.
+schemas are built at most 32 levels deep and 10,000 values per schema. Any
+error while walking or reading one run's box that the walk doesn't expect
+(such as a path too long for the host) makes that run unreadable: its method
+is not probed ("a file could not be read") and the probe goes on.
 Anything else in swamp's folders is searched,
 as is a planted input that was changed and any new file beside it. Other
 `report-*` data is a report.
@@ -113,4 +127,6 @@ AC6 container tests, which need the sandbox key.
 ## Consequences
 
 A false positive from a swamp record shows up as a leak in AC5 and AC7, not
-as a silent miss.
+as a silent miss. A marker the candidate writes into one of the skipped
+records itself is missed; every other file the candidate wrote or changed is
+searched.
