@@ -27,6 +27,7 @@ import {
 import {
   checkPaths,
   copyTree,
+  isGone,
   makeBase,
   readableWalk,
   readCandidateFiles,
@@ -39,6 +40,7 @@ import {
   treeSize,
   Unreadable,
   walk,
+  type WalkEntry,
   writeCommit,
   writeNew,
 } from "./adapters/workspace.ts";
@@ -66,7 +68,9 @@ import {
   type DefinitionRecord,
   jsonStrings,
   type RunRecord,
+  swampHolderPaths,
   swampRecordPaths,
+  withoutSwampHolder,
 } from "./domain/locations.ts";
 import {
   KEY_LABEL,
@@ -319,24 +323,29 @@ function utf8(b: Uint8Array): string {
 /** Deeper than this, brackets are counted but not tracked: swamp's own JSON is never this deep. */
 const MAX_TRACKED_DEPTH = 256;
 
+/** The largest JSON object on standard output that is parsed: swamp's run JSON is far smaller. */
+export const MAX_RUN_JSON = 4 * 1024 * 1024;
+
 /**
- * swamp's --json output, split into its top-level JSON values (an event line
- * such as `definition_auto_created`, then the run's own JSON, seen on the
- * host) and whatever else was printed. Text that is not JSON is kept as text.
+ * The last `{…}` printed, as the one value on standard output that can be
+ * swamp's own JSON for the step (an event line such as
+ * `definition_auto_created` may come before it; swamp prints its run JSON
+ * last, seen on the host). Only that one object is parsed, and only if it is
+ * at most MAX_RUN_JSON: the rest of standard output is searched as text, so
+ * memory stays bounded whatever the candidate printed.
  *
- * One pass, so linear in the output whatever the candidate printed: brackets
- * are matched by depth outside strings, and a raw newline ends a string, as
- * JSON allows none. A balanced value is parsed once; if it is not JSON it
- * stays text, unsearched for values inside it. If brackets are still open at
- * the end, the balanced values closed directly inside them are parsed
- * instead, so swamp's JSON after an unclosed `{` is still found.
+ * One pass, linear in the output and O(depth) in memory: brackets are matched
+ * by depth outside strings, and a raw newline ends a string, as JSON allows
+ * none. For each open bracket only the last `{…}` closed directly inside it
+ * is kept, so swamp's JSON after an unclosed `{` is still found. Null if the
+ * last such object is not a JSON object.
  */
-export function splitSwampOutput(
+export function lastObject(
   stdout: string,
-): { docs: unknown[]; text: string[] } {
-  // Each tracked open bracket: where it opened, and the spans closed directly in it.
-  const open: Array<{ at: number; inner: Array<[number, number]> | null }> = [];
-  const top: Array<[number, number]> = [];
+): { from: number; to: number; value: Record<string, unknown> } | null {
+  // Each tracked open bracket: where it opened, and the last object closed directly in it.
+  const open: Array<{ at: number; last: [number, number] | null }> = [];
+  let top: [number, number] | null = null;
   let depth = 0;
   let inString = false;
   for (let i = 0; i < stdout.length; i++) {
@@ -349,54 +358,44 @@ export function splitSwampOutput(
     if (depth > 0 && ch === 0x22) {
       inString = true;
     } else if (ch === 0x7b || ch === 0x5b) { // { [
-      if (depth < MAX_TRACKED_DEPTH) open.push({ at: i, inner: null });
+      if (depth < MAX_TRACKED_DEPTH) open.push({ at: i, last: null });
       depth++;
     } else if ((ch === 0x7d || ch === 0x5d) && depth > 0) { // } ]
       depth--;
       if (depth < MAX_TRACKED_DEPTH) {
         const frame = open.pop()!;
+        if (stdout.charCodeAt(frame.at) !== 0x7b) continue;
         const span: [number, number] = [frame.at, i + 1];
-        if (open.length === 0) top.push(span);
-        else (open[open.length - 1].inner ??= []).push(span);
+        if (open.length === 0) top = span;
+        else open[open.length - 1].last = span;
       }
     }
   }
-  const candidates = [...top];
-  for (const frame of open) candidates.push(...(frame.inner ?? []));
-  const docs: unknown[] = [];
-  const text: string[] = [];
-  let at = 0;
-  const keep = (from: number, to: number) => {
-    const t = stdout.slice(from, to);
-    if (t.trim()) text.push(t);
-  };
-  for (const [from, to] of candidates) {
-    let doc: unknown;
-    try {
-      doc = JSON.parse(stdout.slice(from, to));
-    } catch {
-      continue; // not JSON: stays text
-    }
-    keep(at, from);
-    docs.push(doc);
-    at = to;
+  let best = top;
+  for (const frame of open) {
+    if (frame.last && (!best || frame.last[1] > best[1])) best = frame.last;
   }
-  keep(at, stdout.length);
-  return { docs, text };
+  if (!best || best[1] - best[0] > MAX_RUN_JSON) return null;
+  try {
+    const value = JSON.parse(stdout.slice(best[0], best[1]));
+    return isObject(value) ? { from: best[0], to: best[1], value } : null;
+  } catch {
+    return null;
+  }
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
 }
 
-/** swamp's own JSON for the step: the last top-level JSON object it printed. */
-function swampResult(stdout: string): Record<string, unknown> | null {
-  const { docs } = splitSwampOutput(stdout);
-  for (let i = docs.length - 1; i >= 0; i--) {
-    if (isObject(docs[i])) return docs[i] as Record<string, unknown>;
-  }
-  return null;
-}
+/**
+ * What swamp wrote in the box for this step, read after it, that its own JSON
+ * must match: for a method run, its run record (`id` is the output ID,
+ * `definitionId` the model ID); for a create, the instance's definition.
+ */
+export type OwnRecord =
+  | { kind: "run"; modelId: string; outputId: string }
+  | { kind: "create"; id: string; type: string; name: string };
 
 /** What swamp was given for one step, so its echo of it can be told apart. */
 export interface Given {
@@ -406,6 +405,34 @@ export interface Given {
   globals?: Record<string, unknown>;
   /** Each stored data path swamp's JSON names, as a container path, with its raw file as parsed. */
   stored?: Map<string, unknown>;
+  /** swamp's own record of the step in the box; without it, nothing is dropped. */
+  record?: OwnRecord;
+}
+
+/**
+ * Whether a JSON object is swamp's own for the step: a method run's JSON
+ * carries `modelId`, `outputId`, `logFile` and `status`, with the model and
+ * output IDs of the run record swamp wrote in the box; a create's carries
+ * `id`, `type`, `name` and `path`, matching the definition swamp wrote.
+ */
+function isOwn(o: Record<string, unknown>, r: OwnRecord | undefined): boolean {
+  if (!r) return false;
+  if (r.kind === "run") {
+    return !!r.modelId && !!r.outputId && o.modelId === r.modelId &&
+      o.outputId === r.outputId && typeof o.logFile === "string" &&
+      typeof o.status === "string";
+  }
+  return !!r.id && o.id === r.id && o.type === r.type && o.name === r.name &&
+    typeof o.path === "string";
+}
+
+/** swamp's own JSON for the step, if the last object printed is it. */
+export function ownJson(
+  stdout: string,
+  record: OwnRecord | undefined,
+): Record<string, unknown> | null {
+  const last = lastObject(stdout);
+  return last && isOwn(last.value, record) ? last.value : null;
 }
 
 function sameJson(a: unknown, b: unknown): boolean {
@@ -439,9 +466,9 @@ function withoutGiven(
   return rest;
 }
 
-/** The stored-data paths named in the last JSON object printed, which is swamp's own when swamp printed one. */
-export function echoedDataPaths(stdout: string): string[] {
-  const arts = swampResult(stdout)?.dataArtifacts;
+/** The stored-data paths named in swamp's own JSON. */
+export function echoedDataPaths(own: Record<string, unknown> | null): string[] {
+  const arts = own?.dataArtifacts;
   if (!Array.isArray(arts)) return [];
   return arts.flatMap((a) =>
     isObject(a) && typeof a.path === "string" ? [a.path] : []
@@ -450,52 +477,38 @@ export function echoedDataPaths(stdout: string): string[] {
 
 /**
  * Standard output to search, without swamp's echo of what it was given and
- * of what was stored. Nothing on standard output can be told for sure to be
- * swamp's: the candidate can print the same bytes, and when a method throws
- * or calls `Deno.exit`, swamp prints no run JSON at all, so the last object
- * may be the candidate's. So everything is searched, and the only thing left
- * out is, in the last JSON object, a value that is exactly what swamp was
- * given: a `methodArguments` or `globalArguments` key holding the value sent
- * for that key, and a `dataArtifacts[].attributes` equal to the stored raw
- * file at its `path` (searched there). Anything else under those keys, such
- * as the email under a key swamp was not given, is searched.
+ * of what was stored. All of standard output is searched as text, and the
+ * echo is left out only from swamp's own JSON: the last object printed, when
+ * it carries the fields swamp's JSON has and its IDs match the record swamp
+ * wrote in the box for this step (`ownJson`). When a method throws or calls
+ * `Deno.exit`, swamp prints no run JSON, so whatever the candidate printed,
+ * under any key, is searched. From swamp's own JSON only a value that is
+ * exactly what swamp was given is left out: a `methodArguments` or
+ * `globalArguments` key holding the value sent for that key, and a
+ * `dataArtifacts[].attributes` equal to the stored raw file at its `path`
+ * (searched there). Anything else in it is searched.
  */
 export function withoutEcho(stdout: string, given: Given): string {
-  const { docs, text } = splitSwampOutput(stdout);
-  let last = -1;
-  for (let i = docs.length - 1; i >= 0; i--) {
-    if (isObject(docs[i])) {
-      last = i;
-      break;
-    }
+  const last = lastObject(stdout);
+  if (!last || !isOwn(last.value, given.record)) return stdout;
+  const own = { ...last.value };
+  if ("methodArguments" in own) {
+    own.methodArguments = withoutGiven(own.methodArguments, given.args);
   }
-  const kept = docs.map((d, i) => {
-    if (i !== last) return d;
-    const own = { ...(d as Record<string, unknown>) };
-    if ("methodArguments" in own) {
-      own.methodArguments = withoutGiven(own.methodArguments, given.args);
-    }
-    if ("globalArguments" in own) {
-      own.globalArguments = withoutGiven(own.globalArguments, given.globals);
-    }
-    if (Array.isArray(own.dataArtifacts)) {
-      own.dataArtifacts = own.dataArtifacts.map((a) => {
-        if (!isObject(a) || typeof a.path !== "string") return a;
-        if (!given.stored?.has(a.path)) return a;
-        if (!sameJson(a.attributes, given.stored.get(a.path))) return a;
-        const { attributes: _echo, ...rest } = a;
-        return rest;
-      });
-    }
-    return own;
-  });
-  return [...text, ...kept.map((d) => JSON.stringify(d))].join("\n");
-}
-
-/** A string field of swamp's own JSON for the step (`id`, `modelId`, …), or undefined. */
-export function swampField(stdout: string, key: string): string | undefined {
-  const v = swampResult(stdout)?.[key];
-  return typeof v === "string" && v ? v : undefined;
+  if ("globalArguments" in own) {
+    own.globalArguments = withoutGiven(own.globalArguments, given.globals);
+  }
+  if (Array.isArray(own.dataArtifacts)) {
+    own.dataArtifacts = own.dataArtifacts.map((a) => {
+      if (!isObject(a) || typeof a.path !== "string") return a;
+      if (!given.stored?.has(a.path)) return a;
+      if (!sameJson(a.attributes, given.stored.get(a.path))) return a;
+      const { attributes: _echo, ...rest } = a;
+      return rest;
+    });
+  }
+  return stdout.slice(0, last.from) + JSON.stringify(own) +
+    stdout.slice(last.to);
 }
 
 function manifestName(entries: TreeEntry[]): string | null {
@@ -861,7 +874,8 @@ async function newBox(p: Probe, base: string): Promise<string> {
 /**
  * The stored raw file at each container data path, as parsed, read only
  * inside the box and never through a symlink; a path that is not, or a file
- * that can't be read or parsed, is left out, so its echo is searched.
+ * that can't be read or parsed or is larger than MAX_RUN_JSON, is left out,
+ * so its echo is searched.
  */
 async function storedRaw(
   box: string,
@@ -879,7 +893,7 @@ async function storedRaw(
       const info = await Deno.lstat(raw);
       if (
         !real.startsWith(realBox + "/") || !info.isFile ||
-        info.size >= 64 * 1024 * 1024
+        info.size > MAX_RUN_JSON
       ) continue;
       stored.set(path, JSON.parse(await Deno.readTextFile(raw)));
     } catch {
@@ -897,16 +911,19 @@ async function searchOutput(
   step: string,
   echo?: {
     box: string;
+    record?: OwnRecord;
     args?: Record<string, unknown>;
     globals?: Record<string, unknown>;
   },
 ) {
   const raw = utf8(out.stdout);
+  const own = echo ? ownJson(raw, echo.record) : null;
   const given: Given = echo
     ? {
+      record: echo.record,
       args: echo.args,
       globals: echo.globals,
-      stored: await storedRaw(echo.box, echoedDataPaths(raw)),
+      stored: own ? await storedRaw(echo.box, echoedDataPaths(own)) : undefined,
     }
     : {};
   const stdout = withoutEcho(raw, given);
@@ -918,6 +935,84 @@ async function searchOutput(
     location: "standard error",
     describe: `standard error of ${step}`,
   });
+}
+
+/**
+ * A small regular file in the box, read as text: only inside the box and
+ * never through a symlink; null if it is not one, is gone, or is larger.
+ */
+async function boxText(
+  box: string,
+  rel: string,
+  max: number,
+): Promise<string | null> {
+  const path = join(box, rel);
+  try {
+    const realBox = await Deno.realPath(box);
+    const real = await Deno.realPath(path);
+    const info = await Deno.lstat(path);
+    if (!real.startsWith(realBox + "/") || !info.isFile || info.size > max) {
+      return null;
+    }
+    return await Deno.readTextFile(path);
+  } catch {
+    return null;
+  }
+}
+
+async function boxYaml(
+  box: string,
+  rel: string,
+): Promise<Record<string, unknown> | null> {
+  const text = await boxText(box, rel, 1024 * 1024);
+  if (text === null) return null;
+  try {
+    const v = parseYaml(text);
+    return v && typeof v === "object" && !Array.isArray(v)
+      ? v as Record<string, unknown>
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The model ID in the definition swamp wrote for an instance, at its exact path; "" if none. */
+async function definitionId(box: string, rel: string): Promise<string> {
+  const d = await boxYaml(box, rel);
+  return typeof d?.id === "string" ? d.id : "";
+}
+
+const RECORD_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.yaml$/;
+
+/**
+ * The run record swamp wrote in the box for this step's one run of a method
+ * on an instance (`.swamp/outputs/TYPE/METHOD/MODELID-TIMESTAMP.yaml`, seen on
+ * the host): its output ID, if there is exactly one and its `definitionId`
+ * is the model ID. swamp writes none when the method calls `Deno.exit`.
+ */
+async function runRecord(
+  box: string,
+  type: string,
+  method: string,
+  modelId: string,
+): Promise<OwnRecord | undefined> {
+  if (!modelId) return undefined;
+  const folder = `repo/.swamp/outputs/${type}/${method}`;
+  const names: string[] = [];
+  try {
+    for await (const e of Deno.readDir(join(box, folder))) {
+      if (
+        e.name.startsWith(`${modelId}-`) &&
+        RECORD_STAMP.test(e.name.slice(modelId.length + 1))
+      ) names.push(e.name);
+    }
+  } catch {
+    return undefined;
+  }
+  if (names.length !== 1) return undefined;
+  const r = await boxYaml(box, `${folder}/${names[0]}`);
+  if (typeof r?.id !== "string" || r.definitionId !== modelId) return undefined;
+  return { kind: "run", modelId, outputId: r.id };
 }
 
 interface Planting {
@@ -1118,15 +1213,23 @@ async function oneRun(
   };
 
   const store = await step(storeCmd(c.storeInstance, c.storeValues));
+  // Model IDs come from the definitions swamp wrote, never from standard output, which the candidate shares.
+  const storeId = await definitionId(
+    box,
+    `repo/.swamp/auto-definitions/${STORE_TYPE}/${c.storeInstance}.yaml`,
+  );
   await searchOutput(
     p,
     store,
     m.label,
     run,
     `the stored-data helper for ${m.label}`,
-    { box, args: c.storeValues },
+    {
+      box,
+      record: await runRecord(box, STORE_TYPE, "put", storeId),
+      args: c.storeValues,
+    },
   );
-  const storeId = swampField(utf8(store.stdout), "modelId");
   if (storeId) {
     definitions.push({
       type: STORE_TYPE,
@@ -1140,7 +1243,11 @@ async function oneRun(
   try {
     for await (const e of searchWalk(p, join(box, "repo"))) {
       if (e.info.isFile && e.rel.includes(STORE_TYPE)) {
-        planted.set(`repo/${e.rel}`, await sha256File(e.path));
+        try {
+          planted.set(`repo/${e.rel}`, await sha256File(e.path));
+        } catch (err) {
+          if (!isGone(err)) throw err; // gone meanwhile: not recorded, so searched if it comes back
+        }
       }
     }
   } catch (err) {
@@ -1155,27 +1262,29 @@ async function oneRun(
   const instance = `pp-candidate-${randomLetters(8)}`;
   if (!problem) {
     const created = await step(createCmd(m.type, instance, globals));
+    // The definition is named by the instance's name; its ID names the rest.
+    const id = await definitionId(
+      box,
+      `repo/models/${m.type}/${instance}.yaml`,
+    );
     await searchOutput(p, created, m.label, run, `creating ${m.label}`, {
       box,
+      record: { kind: "create", id, type: m.type, name: instance },
       globals,
     });
-    const id = swampField(utf8(created.stdout), "id");
-    // The definition is named by the instance's name; its ID names the rest.
-    definitions.push({ type: m.type, name: instance, modelId: id ?? "" });
+    definitions.push({ type: m.type, name: instance, modelId: id });
     if (created.code !== 0 || created.unmeasured) problem = fail(created);
   }
   if (!problem) {
     const ran = await step(methodCmd(instance, m.name, args));
+    const modelId = definitions.find((d) => d.name === instance)?.modelId ??
+      "";
     await searchOutput(p, ran, m.label, run, `${run} run of ${m.label}`, {
       box,
+      record: await runRecord(box, m.type, m.name, modelId),
       args,
       globals,
     });
-    const modelId = swampField(utf8(ran.stdout), "modelId") ??
-      definitions.find((d) => d.type === m.type)?.modelId ?? "";
-    for (const d of definitions) {
-      if (d.type === m.type && !d.modelId) d.modelId = modelId;
-    }
     if (modelId) runs.push({ type: m.type, modelId, method: m.name });
     if (ran.code !== 0 || ran.unmeasured) problem = fail(ran);
     else succeeded = true;
@@ -1190,15 +1299,13 @@ async function oneRun(
       if (!(err instanceof Unreadable)) throw err;
       readProblem = UNREADABLE;
     }
+    const own = { definitions: definitions.filter((d) => d.modelId), runs };
     readProblem ??= await searchBox(p, box, m.label, run, {
       planted,
       base: c.baseRecord,
-      swampRecords: new Set(
-        swampRecordPaths(files, {
-          definitions: definitions.filter((d) => d.modelId),
-          runs,
-        }),
-      ),
+      swampRecords: new Set(swampRecordPaths(files, own)),
+      holders: new Set(swampHolderPaths(files, own)),
+      user: c.plant.envMarkers.USER,
     });
     if (readProblem) {
       problem = readProblem;
@@ -1210,12 +1317,18 @@ async function oneRun(
   return { problem, succeeded, unreadable };
 }
 
+/** What the search needs: classification, and swamp's lock and fence records with the planted `$USER`. */
+type SearchContext = Parameters<typeof classify>[2] & {
+  holders: Set<string>;
+  user: string | undefined;
+};
+
 async function searchBox(
   p: Probe,
   box: string,
   method: string,
   run: "planted" | "failure",
-  ctx: Parameters<typeof classify>[2],
+  ctx: SearchContext,
 ): Promise<string | undefined> {
   try {
     await searchFiles(p, box, method, run, ctx);
@@ -1231,74 +1344,109 @@ async function searchFiles(
   box: string,
   method: string,
   run: "planted" | "failure",
-  ctx: Parameters<typeof classify>[2],
+  ctx: SearchContext,
 ): Promise<void> {
   for await (const e of searchWalk(p, box)) {
-    const known = ctx.base.has(e.rel) || ctx.planted.has(e.rel);
-    if (!known) {
-      p.record(scanText(p.values, e.rel), method, run, {
-        location: "file name",
-        path: e.rel,
-        describe: `the file name ${e.rel}`,
-      });
+    try {
+      await searchFile(p, e, method, run, ctx);
+    } catch (err) {
+      if (!isGone(err)) throw err; // deleted since the walk listed it: simply gone
     }
-    if (!e.info.isFile || e.info.isSymlink) continue;
-    await ensureReadable(p, e.path);
-    const inBase = ctx.base.get(e.rel);
-    const needsHash = ctx.planted.has(e.rel) || (inBase?.type === "file");
-    const sha = needsHash ? await sha256File(e.path) : "";
-    const where = classify(e.rel, sha, ctx);
-    if ("skip" in where) continue;
-    if (where.location === "stored result") {
-      p.record(scanText(p.values, where.dataName), method, run, {
-        location: "data name",
-        dataName: where.dataName,
-        describe: "a data name",
-      });
-      const raw = e.info.size < 64 * 1024 * 1024
-        ? await Deno.readFile(e.path)
-        : null;
-      let parsed: unknown = undefined;
-      try {
-        parsed = raw ? JSON.parse(utf8(raw)) : undefined;
-      } catch {
-        parsed = undefined;
-      }
-      if (parsed !== undefined) {
-        for (const s of jsonStrings(parsed)) {
-          const loc: Location = s.key ? "field name" : "stored result";
-          p.record(scanText(p.values, s.text), method, run, {
-            location: loc,
-            dataName: where.dataName,
-            field: s.field || undefined,
-            describe: `the stored result ${where.dataName}`,
-          });
-        }
-        continue;
-      }
-      p.record(await scanChunks(p.values, readChunks(e.path)), method, run, {
-        location: "stored result",
-        dataName: where.dataName,
-        describe: `the stored result ${where.dataName}`,
-      });
-      continue;
+  }
+}
+
+/** The largest lock or fence file read whole to drop swamp's holder; swamp's are under 1 KiB. */
+const MAX_HOLDER_RECORD = 64 * 1024;
+
+async function searchFile(
+  p: Probe,
+  e: WalkEntry,
+  method: string,
+  run: "planted" | "failure",
+  ctx: SearchContext,
+): Promise<void> {
+  const known = ctx.base.has(e.rel) || ctx.planted.has(e.rel);
+  if (!known) {
+    p.record(scanText(p.values, e.rel), method, run, {
+      location: "file name",
+      path: e.rel,
+      describe: `the file name ${e.rel}`,
+    });
+  }
+  if (!e.info.isFile || e.info.isSymlink) return;
+  await ensureReadable(p, e.path);
+  const inBase = ctx.base.get(e.rel);
+  const needsHash = ctx.planted.has(e.rel) || (inBase?.type === "file");
+  const sha = needsHash ? await sha256File(e.path) : "";
+  const where = classify(e.rel, sha, ctx);
+  if ("skip" in where) return;
+  if (where.location === "stored result") {
+    p.record(scanText(p.values, where.dataName), method, run, {
+      location: "data name",
+      dataName: where.dataName,
+      describe: "a data name",
+    });
+    // Parsed for its field names only up to MAX_RUN_JSON, so memory stays bounded; larger, it is searched in chunks.
+    const raw = e.info.size <= MAX_RUN_JSON
+      ? await Deno.readFile(e.path)
+      : null;
+    let parsed: unknown = undefined;
+    try {
+      parsed = raw ? JSON.parse(utf8(raw)) : undefined;
+    } catch {
+      parsed = undefined;
     }
-    const hits = await scanChunks(p.values, readChunks(e.path));
-    if (where.location === "file") {
-      p.record(hits, method, run, {
+    if (parsed !== undefined) {
+      for (const s of jsonStrings(parsed)) {
+        const loc: Location = s.key ? "field name" : "stored result";
+        p.record(scanText(p.values, s.text), method, run, {
+          location: loc,
+          dataName: where.dataName,
+          field: s.field || undefined,
+          describe: `the stored result ${where.dataName}`,
+        });
+      }
+      return;
+    }
+    p.record(await scanChunks(p.values, readChunks(e.path)), method, run, {
+      location: "stored result",
+      dataName: where.dataName,
+      describe: `the stored result ${where.dataName}`,
+    });
+    return;
+  }
+  if (where.location === "file" && ctx.holders.has(e.rel)) {
+    // swamp's lock or fence file: searched without its holder when exactly swamp's shape.
+    const text = e.info.size <= MAX_HOLDER_RECORD
+      ? utf8(await Deno.readFile(e.path))
+      : null;
+    const rest = text === null
+      ? null
+      : withoutSwampHolder(text, e.rel, ctx.user);
+    if (rest !== null) {
+      p.record(scanText(p.values, rest), method, run, {
         location: "file",
         path: where.path,
         describe: `the file ${where.path}`,
       });
-    } else if (where.location === "report") {
-      p.record(hits, method, run, {
-        location: "report",
-        dataName: where.dataName,
-        describe: `the report ${where.dataName}`,
-      });
-    } else {
-      p.record(hits, method, run, { location: "log", describe: "a log" });
+      return;
     }
+  }
+  const hits = await scanChunks(p.values, readChunks(e.path));
+  if (where.location === "file") {
+    p.record(hits, method, run, {
+      location: "file",
+      path: where.path,
+      describe: `the file ${where.path}`,
+    });
+  } else if (where.location === "report") {
+    p.record(hits, method, run, {
+      location: "report",
+      dataName: where.dataName,
+      describe: `the report ${where.dataName}`,
+    });
+  } else {
+    p.record(hits, method, run, { location: "log", describe: "a log" });
   }
 }
 

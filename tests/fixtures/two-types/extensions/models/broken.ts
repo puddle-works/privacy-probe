@@ -6,7 +6,8 @@ type Ctx = {
   repoDir: string;
 };
 
-if (!Deno.env.get("PP_NEVER_SET")) throw new Error("this model throws at load");
+// S1: throws at load, unconditionally, so describing this type always fails.
+throw new Error("this model throws at load");
 
 export const model = {
   type: "@example/two-types-broken",

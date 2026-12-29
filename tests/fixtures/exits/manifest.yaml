@@ -1,0 +1,7 @@
+manifestVersion: 1
+name: "@example/exits"
+version: "2026.01.01.1"
+description: "Test fixture for privacy-probe: exits. Made-up names only."
+license: MIT
+models:
+  - exits.ts

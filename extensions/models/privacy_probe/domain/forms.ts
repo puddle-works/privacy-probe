@@ -154,10 +154,19 @@ export class Scanner {
   }
 }
 
-/** Searches one byte array. */
+/**
+ * Searches one byte array, in windows of CHUNK_SIZE that overlap as in
+ * scanChunks, so memory beyond the bytes stays a few windows whatever their
+ * size.
+ */
 export function scanBytes(values: string[], bytes: Uint8Array): Hit[] {
   const s = new Scanner(values);
-  s.feed(bytes);
+  const overlap = s.longest - 1;
+  for (let at = 0;; at += CHUNK_SIZE) {
+    const end = Math.min(bytes.length, at + CHUNK_SIZE);
+    s.feed(bytes.subarray(Math.max(0, at - overlap), end));
+    if (end >= bytes.length) break;
+  }
   return s.hits();
 }
 

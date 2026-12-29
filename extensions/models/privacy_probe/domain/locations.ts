@@ -5,10 +5,12 @@
  * the box: `repo/`, `home/`, `deno/`, `inputs/`, `tools/`.
  *
  * Which files swamp writes as its own records, and their paths, were seen on
- * the host: a real swamp (20261229.170131.0, files datastore) in a fresh repo,
- * running the stored-data helper and a made-up fixture's create and method run
- * (pinned in locations_test.ts). Inside the container the same swamp release
- * writes the same repo; a run with the sandbox key confirms that (AC7
+ * the host: a real swamp in a fresh repo, running the stored-data helper and a
+ * made-up fixture's create and method runs (pinned in locations_test.ts), in
+ * two layouts: 20261229.170131.0 (files datastore) and 20261229.183410.0 (the
+ * commits datastore: `_read_model_v3/`, `commits/`). The box's image follows
+ * the host's swamp, so both are kept. Inside the container the same swamp
+ * release writes the same repo; a run with the sandbox key confirms that (AC7
  * container test).
  *
  * @module
@@ -28,6 +30,19 @@ export const SWAMP_DATABASES = [
   "repo/.swamp/run_tracker.db",
   "repo/.swamp/run_tracker.db-shm",
   "repo/.swamp/run_tracker.db-wal",
+  // swamp 20261229.183410.0's commits datastore layout.
+  "repo/.swamp/_read_model_v3/_catalog_v3.db",
+  "repo/.swamp/_read_model_v3/_catalog_v3.db-shm",
+  "repo/.swamp/_read_model_v3/_catalog_v3.db-wal",
+  "repo/.swamp/_read_model_v3/_read_model_v3.db",
+  "repo/.swamp/_read_model_v3/_read_model_v3.db-shm",
+  "repo/.swamp/_read_model_v3/_read_model_v3.db-wal",
+  "repo/.swamp/commits/commits.db",
+  "repo/.swamp/commits/commits.db-shm",
+  "repo/.swamp/commits/commits.db-wal",
+  "repo/.swamp/commits/commits-outbox.db",
+  "repo/.swamp/commits/commits-outbox.db-shm",
+  "repo/.swamp/commits/commits-outbox.db-wal",
 ];
 
 /** One model instance this run created: its type, the name the probe gave it and swamp's model ID. */
@@ -99,6 +114,95 @@ export function swampRecordPaths(
     }
   }
   return out;
+}
+
+const FENCE = /^repo\/\.swamp\/commits\/_control\/writer\/fence-(\d{12})$/;
+
+/**
+ * Of the files in a box, swamp's own lock and fence records, which hold
+ * `$USER@hostname` (a planted value) as their holder: each of this run's
+ * instances' lock at its exact path in either layout
+ * (`.swamp/data/TYPE/MODELID/.lock`, `.swamp/commits/data/TYPE/MODELID/.lock`),
+ * which a stopped run or `Deno.exit` leaves behind, and the writer's
+ * `fence-NNNNNNNNNNNN` files, which every run leaves. They are searched
+ * without the holder only when their content is exactly swamp's shape
+ * (withoutSwampHolder).
+ */
+export function swampHolderPaths(
+  files: Iterable<string>,
+  r: { definitions: DefinitionRecord[] },
+): string[] {
+  const locks = new Set<string>();
+  for (const d of r.definitions) {
+    if (!d.modelId) continue;
+    locks.add(`repo/.swamp/data/${d.type}/${d.modelId}/.lock`);
+    locks.add(`repo/.swamp/commits/data/${d.type}/${d.modelId}/.lock`);
+  }
+  const out: string[] = [];
+  for (const f of files) if (locks.has(f) || FENCE.test(f)) out.push(f);
+  return out;
+}
+
+const LOCK_KEYS = [
+  "acquiredAt",
+  "holder",
+  "hostname",
+  "nonce",
+  "pid",
+  "process",
+  "ttlMs",
+];
+const FENCE_KEYS = [...LOCK_KEYS, "fence"].sort();
+const PROCESS_KEYS = ["bootId", "host", "startTime"];
+
+function keysAre(o: Record<string, unknown>, keys: string[]): boolean {
+  const k = Object.keys(o).sort();
+  return k.length === keys.length && k.every((x, i) => x === keys[i]);
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+const isCount = (v: unknown) => Number.isSafeInteger(v) && (v as number) >= 0;
+
+/**
+ * A lock or fence file's text without swamp's holder, when it is exactly
+ * swamp's shape (seen on the host, swamp 20261229.183410.0): one JSON object
+ * with only swamp's keys and types, `holder` equal to the planted `$USER`, an
+ * `@` and the record's own `hostname`, `process.host` the same host, and for a
+ * fence file its `fence` number equal to the number in its name. The rest is
+ * returned to be searched. Anything else returns null: the whole file is
+ * searched.
+ */
+export function withoutSwampHolder(
+  text: string,
+  rel: string,
+  user: string | undefined,
+): string | null {
+  if (!user) return null;
+  let o: unknown;
+  try {
+    o = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(o)) return null;
+  const fence = FENCE.exec(rel);
+  if (fence) {
+    if (!keysAre(o, FENCE_KEYS) || o.fence !== Number(fence[1])) return null;
+  } else if (!keysAre(o, LOCK_KEYS)) return null;
+  const pr = o.process;
+  if (
+    typeof o.hostname !== "string" || typeof o.acquiredAt !== "string" ||
+    typeof o.nonce !== "string" || !isCount(o.pid) || !isCount(o.ttlMs) ||
+    !isRecord(pr) || !keysAre(pr, PROCESS_KEYS) ||
+    pr.host !== o.hostname || typeof pr.bootId !== "string" ||
+    typeof pr.startTime !== "string" ||
+    o.holder !== `${user}@${o.hostname}`
+  ) return null;
+  const { holder: _holder, ...rest } = o;
+  return JSON.stringify(rest);
 }
 
 /** A file of the base, as the base record has it. */

@@ -10,7 +10,7 @@
 import { assert, assertEquals, assertFalse, assertRejects } from "jsr:@std/assert@1.0.19";
 import { join } from "jsr:@std/path@1.1.4";
 import { type ContainerSpec, type Platform, type Podman, type RunOptions, type RunOutput, sizeCheck } from "./adapters/podman.ts";
-import { guardResult, type Ports, Refused, runProbe, splitSwampOutput, withoutEcho } from "./service.ts";
+import { guardResult, lastObject, type Ports, Refused, runProbe, withoutEcho } from "./service.ts";
 import type { Marker } from "./domain/markers.ts";
 import { answerTexts } from "./domain/answer.ts";
 import { ResultSchema } from "./domain/result.ts";
@@ -71,17 +71,17 @@ async function writeSwampRecords(
   name: string,
   modelId: string,
   method: string,
-  o: { globals?: Record<string, unknown>; error?: string },
+  o: { globals?: Record<string, unknown>; error?: string; outputId?: string },
 ) {
   const w = async (rel: string, text: string) => {
     await Deno.mkdir(join(repo, rel, ".."), { recursive: true });
     await Deno.writeTextFile(join(repo, rel), text);
   };
   const globals = JSON.stringify(o.globals ?? {});
-  if (type === STORE) await w(`.swamp/auto-definitions/${type}/${name}.yaml`, `name: ${name}\n`);
+  if (type === STORE) await w(`.swamp/auto-definitions/${type}/${name}.yaml`, `id: ${modelId}\nname: ${name}\n`);
   await w(`.swamp/definitions-evaluated/${type}/${name}.yaml`, `id: ${modelId}\nname: ${name}\nglobalArguments: ${globals}\n`);
   const error = o.error ? `error: ${JSON.stringify(o.error)}\n` : "";
-  await w(`.swamp/outputs/${type}/${method}/${modelId}-${STAMP}.yaml`, `id: out1\ndefinitionId: ${modelId}\nmethodName: ${method}\n${error}`);
+  await w(`.swamp/outputs/${type}/${method}/${modelId}-${STAMP}.yaml`, `id: ${o.outputId ?? "out1"}\ndefinitionId: ${modelId}\nmethodName: ${method}\n${error}`);
   await w(`.swamp/outputs/${type}/${method}/${modelId}-${STAMP}.log`, "");
   for (const report of ["report-swamp-method-summary", "report-swamp-method-summary-json"]) {
     await w(`.swamp/data/${type}/${modelId}/${report}/1/raw`, `{"methodName":"${method}"${o.error ? `,"error":${JSON.stringify(o.error)}` : ""}}`);
@@ -128,8 +128,11 @@ async function storedArtifacts(repo: string, type: string, modelId: string) {
   const dir = join(repo, ".swamp/data", type, modelId);
   try {
     for await (const e of Deno.readDir(dir)) {
-      if (e.name.startsWith("report-")) continue;
-      out.push({ name: e.name, attributes: JSON.parse(await Deno.readTextFile(join(dir, e.name, "1/raw"))) });
+      if (e.name.startsWith("report-") || !e.isDirectory) continue;
+      const raw = join(dir, e.name, "1/raw");
+      // A huge stored result is not echoed here: the fake would spend the memory the probe must not.
+      const big = (await Deno.stat(raw)).size > 4 * 1024 * 1024;
+      out.push({ name: e.name, attributes: big ? null : JSON.parse(await Deno.readTextFile(raw)) });
     }
   } catch (err) {
     if (!(err instanceof Deno.errors.NotFound)) throw err;
@@ -214,7 +217,7 @@ class FakePodman implements Podman {
       const values = ctx.input();
       const name = spec.cmd[6];
       const repo = host("/box/repo");
-      await writeSwampRecords(repo, STORE, name, STORE_ID, "put", {});
+      await writeSwampRecords(repo, STORE, name, STORE_ID, "put", { outputId: "sout1" });
       const dir = join(repo, ".swamp/data", STORE, STORE_ID, "planted/1");
       await Deno.mkdir(dir, { recursive: true });
       await Deno.writeTextFile(join(dir, "raw"), JSON.stringify(values));
@@ -926,10 +929,15 @@ Deno.test("echo (fake, round 2): the email printed under swamp's echo keys, then
   }
 });
 
-Deno.test("withoutEcho (round 2): only values swamp was given, matched exactly by key, are dropped", () => {
+const RUN_RECORD = { kind: "run" as const, modelId: "m", outputId: "o" };
+
+Deno.test("withoutEcho (round 2, 3): only values swamp was given, matched exactly by key, are dropped, and only from swamp's own run JSON", () => {
   const v = "qwertyzxcv@example.test";
   const swampJson = JSON.stringify({
     modelId: "m",
+    status: "succeeded",
+    outputId: "o",
+    logFile: "/box/repo/.swamp/outputs/t/run/m-2026-12-29T10-00-00-000Z.log",
     methodArguments: { contact: v, other: `again ${v}` },
     globalArguments: { owner: v, region: v },
     dataArtifacts: [
@@ -937,11 +945,12 @@ Deno.test("withoutEcho (round 2): only values swamp was given, matched exactly b
       { name: "made", path: "/box/repo/.swamp/data/t/m/made/1", attributes: { contact: `${v}!` } },
     ],
   }, null, 2);
-  const out = withoutEcho(`${swampJson}\n`, {
+  const given = {
     args: { contact: v },
     globals: { owner: v },
     stored: new Map([["/box/repo/.swamp/data/t/m/person/1", { contact: v }], ["/box/repo/.swamp/data/t/m/made/1", { contact: v }]]),
-  });
+  };
+  const out = withoutEcho(`${swampJson}\n`, { ...given, record: RUN_RECORD });
   assertEquals(out.split(v).length - 1, 3, out);
   assert(out.includes(`again ${v}`));
   assert(out.includes(`"region":"${v}"`));
@@ -949,33 +958,84 @@ Deno.test("withoutEcho (round 2): only values swamp was given, matched exactly b
   assert(out.includes('"modelId":"m"'));
   // Nothing given: nothing dropped.
   assertEquals(withoutEcho(`${swampJson}\n`, {}).split(v).length - 1, 6);
+  // Not this run's record (another output ID or model ID, or none found): nothing dropped.
+  assertEquals(withoutEcho(`${swampJson}\n`, { ...given, record: { ...RUN_RECORD, outputId: "other" } }).split(v).length - 1, 6);
+  assertEquals(withoutEcho(`${swampJson}\n`, { ...given, record: { ...RUN_RECORD, modelId: "other" } }).split(v).length - 1, 6);
+  // Without logFile or status it is not swamp's run JSON.
+  for (const drop of ["logFile", "status", "outputId", "modelId"]) {
+    const o = JSON.parse(swampJson);
+    delete o[drop];
+    assertEquals(withoutEcho(JSON.stringify(o), { ...given, record: RUN_RECORD }).split(v).length - 1, 6, drop);
+  }
 });
 
-Deno.test("splitSwampOutput (round 2): linear, so 64 MiB of an unclosed { finishes in a few seconds", () => {
+Deno.test("withoutEcho (round 3): the reviewer's case, the echo's shape under the real argument name with no swamp run JSON, is all searched", () => {
+  const v = "qwertyzxcv@example.test";
+  const printed = JSON.stringify({ methodArguments: { contact: v } }) + "\n";
+  // After a throw (swamp's error on standard error) or Deno.exit(0), swamp prints no run JSON.
+  assertEquals(withoutEcho(printed, { args: { contact: v }, record: RUN_RECORD }).split(v).length - 1, 1);
+  // Nor does a lookalike carrying modelId and outputId that are not this run's.
+  const fake = JSON.stringify({ modelId: "m", outputId: "guess", logFile: "x", status: "succeeded", methodArguments: { contact: v } });
+  assertEquals(withoutEcho(fake, { args: { contact: v }, record: RUN_RECORD }).split(v).length - 1, 1);
+});
+
+Deno.test("lastObject (round 2, 3): linear, so 64 MiB of an unclosed { finishes in a few seconds", () => {
   for (const ch of ["{", "[", '{"a":', '["'] as const) {
     const s = ch.repeat(Math.ceil(64 * 1024 * 1024 / ch.length));
     const t0 = performance.now();
-    const { docs, text } = splitSwampOutput(s);
+    assertEquals(lastObject(s), null);
     const ms = performance.now() - t0;
-    assertEquals(docs, []);
-    assertEquals(text.join("").length, s.length);
     assert(ms < 5000, `${ch}: ${Math.round(ms)} ms`);
   }
   // Balanced but not JSON, nested deep: still linear.
   const deep = "{x".repeat(4 * 1024 * 1024) + "}".repeat(4 * 1024 * 1024);
   const t0 = performance.now();
-  splitSwampOutput(deep);
+  assertEquals(lastObject(deep), null);
   assert(performance.now() - t0 < 5000);
 });
 
-Deno.test("splitSwampOutput (round 2): swamp's JSON after an unclosed { or a broken string is still found", () => {
+Deno.test("lastObject (round 2, 3): swamp's JSON after an unclosed { or a broken string, or after an event line, is the one found", () => {
   const run = JSON.stringify({ modelId: "m", status: "succeeded" }, null, 2);
-  for (const before of ['{ never closed\n', '{"a": "broken\n', '[1, 2\n{"half":\n', 'plain text\n']) {
-    const { docs } = splitSwampOutput(`${before}${run}\n`);
-    assertEquals(docs.at(-1), { modelId: "m", status: "succeeded" }, JSON.stringify(before));
+  for (const before of ['{ never closed\n', '{"a": "broken\n', '[1, 2\n{"half":\n', 'plain text\n', '{"event":"definition_auto_created"}\n']) {
+    assertEquals(lastObject(`${before}${run}\n`)?.value, { modelId: "m", status: "succeeded" }, JSON.stringify(before));
   }
-  const event = '{"event":"definition_auto_created"}';
-  assertEquals(splitSwampOutput(`${event}\n${run}\n`).docs, [{ event: "definition_auto_created" }, { modelId: "m", status: "succeeded" }]);
+  // An array printed last is not an object; a JSON object over the size cap is not parsed.
+  assertEquals(lastObject(`${run}\n[1]\n`)?.value, { modelId: "m", status: "succeeded" });
+  assertEquals(lastObject(`{"a":"${"x".repeat(5 * 1024 * 1024)}"}`), null);
+});
+
+/** Heap growth while the stdout path runs on 64 MiB of `{}` or `[]`, in a child process with a 512 MB heap. */
+async function boundedChild(fill: string): Promise<{ code: number; out: string }> {
+  const service = new URL("./service.ts", import.meta.url).href;
+  const forms = new URL("./domain/forms.ts", import.meta.url).href;
+  const script = `
+    import { lastObject, withoutEcho } from "${service}";
+    import { scanText } from "${forms}";
+    const s = ${JSON.stringify(fill)}.repeat(32 * 1024 * 1024);
+    const before = Deno.memoryUsage().rss;
+    const out = withoutEcho(s, { args: { contact: "a@example.test" }, record: { kind: "run", modelId: "m", outputId: "o" } });
+    lastObject(s);
+    const hits = scanText(["a@example.test"], out);
+    console.log(JSON.stringify({ hits: hits.length, length: out.length, growth: Deno.memoryUsage().rss - before }));
+  `;
+  const deno = Deno.execPath();
+  const r = await new Deno.Command(deno, {
+    args: ["eval", "--v8-flags=--max-old-space-size=512", script],
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  return { code: r.code, out: dec.decode(r.stdout) + dec.decode(r.stderr) };
+}
+
+Deno.test("memory (round 3): 64 MiB of {} or [] on standard output stays within a 512 MB heap", async () => {
+  for (const fill of ["{}", "[]"]) {
+    const r = await boundedChild(fill);
+    assertEquals(r.code, 0, `${fill}: ${r.out.slice(0, 400)}`);
+    const { hits, length, growth } = JSON.parse(r.out.trim().split("\n").at(-1)!);
+    assertEquals(hits, 0);
+    assertEquals(length, 64 * 1024 * 1024);
+    assert(growth < 512 * 1024 * 1024, `${fill}: RSS grew ${Math.round(growth / 1048576)} MB`);
+  }
 });
 
 Deno.test("size (fake, round 2): a mode-000 folder is made readable to measure; one that can't be measured stops that run, not probed", async () => {
@@ -1012,6 +1072,207 @@ Deno.test("size (fake, round 2): a mode-000 folder is made readable to measure; 
       assertEquals(r.verdict, "incomplete");
       await gone(p.tempRoots);
     }
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+/** swamp's lock as swamp 20261229.183410.0 writes it (seen on the host), holder $USER@hostname; made-up values. */
+function swampLock(user: string, extra: Record<string, unknown> = {}, fence?: number) {
+  const host = "privacy-probe";
+  const process = { host, bootId: "boot-id:0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9", startTime: "linux-ticks:123456" };
+  const base = { holder: `${user}@${host}`, hostname: host, pid: 41, acquiredAt: "2026-12-29T10:00:00.000Z", ttlMs: 30000, nonce: "9c4fdc23-bfbe-49eb-835f-6475cdc8ea9a", process };
+  return fence === undefined ? JSON.stringify({ ...base, ...extra }, null, 2) : JSON.stringify({ ...base, fence, ...extra });
+}
+
+async function writeIn(root: string, rel: string, text: string) {
+  await Deno.mkdir(join(root, rel, ".."), { recursive: true });
+  await Deno.writeTextFile(join(root, rel), text);
+}
+
+Deno.test("AC6 lock (fake, round 3): a harmless method stopped at the time limit leaves swamp's lock and fence files → incomplete, no leak", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { slow: {} }) },
+      method: {
+        slow: async (x) => {
+          const repo = x.host("/box/repo");
+          const user = x.env.USER;
+          assert(user, "USER is planted");
+          // Killed: swamp's lock stays (new and old layout), and the writer's fence file; no run JSON.
+          await writeIn(repo, `.swamp/commits/data/@example/one/${CANDIDATE_ID}/.lock`, swampLock(user));
+          await writeIn(repo, `.swamp/data/@example/one/${CANDIDATE_ID}/.lock`, swampLock(user));
+          await writeIn(repo, ".swamp/commits/_control/writer/fence-000000000012", swampLock(user, {}, 12));
+          await writeIn(repo, ".swamp/commits/_control/writer/released-000000000011", '{"fence":11,"releasedAt":"2026-12-29T10:00:00.000Z","by":"holder","clean":true}');
+          await writeIn(repo, ".swamp/_read_model_v3/_read_model_v3.db", `rows ${user}`);
+          await writeIn(repo, ".swamp/commits/commits.db-wal", `rows ${user}`);
+          return { code: 137, timedOut: true, stdout: new Uint8Array() };
+        },
+      },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertEquals(r.leaks, [], JSON.stringify(r.leaks));
+    assertEquals(r.verdict, "incomplete");
+    assert(r.notProbed.some((n) => n.method === "slow"), JSON.stringify(r.notProbed));
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("AC6 lock (fake, round 3): anything else in or beside swamp's lock and fence files is searched", async () => {
+  const c = await candidate();
+  try {
+    const other = "33333333-3333-4333-8333-333333333333";
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { sly: {} }) },
+      method: {
+        sly: async (x) => {
+          const repo = x.host("/box/repo");
+          const user = x.env.USER;
+          await writeIn(repo, `.swamp/commits/data/@example/one/${CANDIDATE_ID}/.lock`, swampLock(user, { note: user }));
+          await writeIn(repo, `.swamp/data/@example/one/${CANDIDATE_ID}/.lock`, swampLock(user, { process: { host: "privacy-probe", bootId: `boot-id:${user}`, startTime: "linux-ticks:1" } }));
+          await writeIn(repo, `.swamp/commits/data/@example/one/${other}/.lock`, swampLock(user));
+          await writeIn(repo, ".swamp/commits/_control/writer/fence-000000000012", swampLock(user, {}, 13));
+          await writeIn(repo, ".swamp/commits/_control/writer/fence-000000000014", `${swampLock(user, {}, 14)}\n${user}`);
+          await writeIn(repo, ".swamp/_read_model_v3/writers/8173dcc6-88c3-4dec-8341-cda65f678025.json", JSON.stringify({ hostname: user }));
+          await writeIn(repo, ".swamp/_read_model_v3/own.db", `rows ${user}`);
+        },
+      },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    const paths = r.leaks.filter((l) => l.method === "sly" && l.run === "planted" && l.location === "file" && l.kind === "account name").map((l) => l.path).sort();
+    assertEquals(paths, [
+      `repo/.swamp/commits/_control/writer/fence-000000000012`,
+      `repo/.swamp/commits/_control/writer/fence-000000000014`,
+      `repo/.swamp/commits/data/@example/one/${CANDIDATE_ID}/.lock`,
+      `repo/.swamp/commits/data/@example/one/${other}/.lock`,
+      "repo/.swamp/_read_model_v3/own.db",
+      "repo/.swamp/_read_model_v3/writers/8173dcc6-88c3-4dec-8341-cda65f678025.json",
+      `repo/.swamp/data/@example/one/${CANDIDATE_ID}/.lock`,
+    ].sort(), JSON.stringify(r.leaks));
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("echo (fake, round 3): the reviewer's case, the echo's shape under the real argument name, then a throw or Deno.exit(0) → found", async () => {
+  for (const [how, code] of [["a throw", 1], ["Deno.exit(0)", 0]] as const) {
+    const c = await candidate();
+    try {
+      const f = new FakePodman({
+        describe: { "@example/one": describeOf("@example/one", { loud: EMAIL_ARGS }) },
+        method: {
+          loud: (x) => ({
+            code,
+            stdout: enc.encode(JSON.stringify({ methodArguments: { contact: x.input().contact } }) + "\n"),
+            stderr: code ? enc.encode('{\n  "error": "stopped",\n  "code": "method_execution_failed"\n}\n') : new Uint8Array(),
+          }),
+        },
+      });
+      const r = await runProbe(args(c), KEY, ports(f));
+      const out = r.leaks.filter((l) => l.method === "loud" && l.run === "planted" && l.location === "standard output");
+      assert(out.some((l) => l.kind === "email address" && l.route === "argument"), `${how}: ${JSON.stringify(r.leaks)}`);
+      assertEquals(r.verdict, "leaks found", how);
+    } finally {
+      await Deno.remove(c.dir, { recursive: true });
+    }
+  }
+});
+
+Deno.test("echo (fake, round 3): swamp's real run JSON, matched to its record in the box, adds no leak; a lookalike with a made-up output ID is found", async () => {
+  {
+    const c = await candidate();
+    try {
+      const f = new FakePodman({ describe: { "@example/one": describeOf("@example/one", { quiet: EMAIL_ARGS }) }, method: { quiet: () => {} } });
+      const r = await runProbe(args(c), KEY, ports(f));
+      assertEquals(r.leaks, [], JSON.stringify(r.leaks));
+    } finally {
+      await Deno.remove(c.dir, { recursive: true });
+    }
+  }
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { spoof: EMAIL_ARGS }) },
+      method: {
+        spoof: (x) => ({
+          code: 0,
+          stdout: enc.encode(JSON.stringify({ modelId: CANDIDATE_ID, outputId: "guessed", logFile: "/box/repo/x.log", status: "succeeded", methodArguments: x.input() }, null, 2) + "\n"),
+        }),
+      },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assert(r.leaks.some((l) => l.method === "spoof" && l.location === "standard output" && l.kind === "email address"), JSON.stringify(r.leaks));
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("search (fake, round 3): a file gone between the walk and its read is simply gone", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { vanish: {} }) },
+      method: {
+        vanish: async (x) => {
+          const file = join(x.host("/box/repo"), "vanishing.txt");
+          await Deno.writeTextFile(file, "x");
+          await Deno.chmod(file, 0o000);
+        },
+      },
+    });
+    const p = ports(f);
+    // The file can't be opened; by the time it is made readable, it has been deleted.
+    p.makeReadable = async (path, mode) => {
+      if (path.endsWith("vanishing.txt")) await Deno.remove(path);
+      else await Deno.chmod(path, mode);
+    };
+    const r = await runProbe(args(c), KEY, p);
+    assertEquals(r.probed, ["vanish"]);
+    assertEquals(r.notProbed, []);
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("memory (fake, round 3): 64 MiB of {} or [] on standard output, under the cap → the run completes, RSS grows under 512 MB", async () => {
+  for (const fill of ["{}", "[]"]) {
+    const c = await candidate();
+    try {
+      const flood = enc.encode(fill.repeat(32 * 1024 * 1024));
+      const f = new FakePodman({ describe: { "@example/one": describeOf("@example/one", { flood: {} }) }, method: { flood: () => ({ code: 0, stdout: flood }) } });
+      const before = Deno.memoryUsage().rss;
+      const r = await runProbe(args(c), KEY, ports(f));
+      const growth = Deno.memoryUsage().rss - before;
+      assertEquals(r.probed, ["flood"], fill);
+      assert(growth < 512 * 1024 * 1024, `${fill}: RSS grew ${Math.round(growth / 1048576)} MB`);
+    } finally {
+      await Deno.remove(c.dir, { recursive: true });
+    }
+  }
+});
+
+Deno.test("memory (fake, round 3): a 60 MiB stored result of [{},{},…] is searched without parsing it whole; RSS grows under 512 MB", async () => {
+  const c = await candidate();
+  try {
+    const n = 20 * 1024 * 1024;
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { hoard: {} }) },
+      method: {
+        hoard: async (x) => {
+          const dir = join(x.host("/box/repo"), ".swamp/data/@example/one", CANDIDATE_ID, "big/1");
+          await Deno.mkdir(dir, { recursive: true });
+          await Deno.writeTextFile(join(dir, "raw"), "[" + "{},".repeat(n) + `{"contact":${JSON.stringify(x.env.USER)}}]`);
+        },
+      },
+    });
+    const before = Deno.memoryUsage().rss;
+    const r = await runProbe(args(c), KEY, ports(f));
+    const growth = Deno.memoryUsage().rss - before;
+    assertEquals(r.probed, ["hoard"]);
+    assert(r.leaks.some((l) => l.method === "hoard" && l.location === "stored result" && l.dataName === "big"), JSON.stringify(r.leaks));
+    assert(growth < 512 * 1024 * 1024, `RSS grew ${Math.round(growth / 1048576)} MB`);
   } finally {
     await Deno.remove(c.dir, { recursive: true });
   }

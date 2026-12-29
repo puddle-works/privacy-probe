@@ -211,19 +211,21 @@ export interface WalkEntry {
   info: Deno.FileInfo;
 }
 
-/** Every entry under a folder, depth first, never through a symlink. */
+/** Every entry under a folder, depth first, never through a symlink; an entry gone meanwhile is left out. */
 export async function* walk(root: string, rel = ""): AsyncGenerator<WalkEntry> {
-  const dir = rel ? join(root, rel) : root;
-  const names: string[] = [];
-  for await (const e of Deno.readDir(dir)) names.push(e.name);
-  names.sort();
-  for (const name of names) {
-    const r = rel ? `${rel}/${name}` : name;
-    const path = join(root, r);
-    const info = await Deno.lstat(path);
-    yield { rel: r, path, info };
-    if (info.isDirectory && !info.isSymlink) yield* walk(root, r);
+  for (const e of await listFolder(root, rel)) {
+    yield e;
+    if (e.info.isDirectory && !e.info.isSymlink) yield* walk(root, e.rel);
   }
+}
+
+/**
+ * Whether an error means the file or folder is no longer there (deleted, or
+ * replaced by a file, between listing and reading): it is simply gone.
+ */
+export function isGone(err: unknown): boolean {
+  return err instanceof Deno.errors.NotFound ||
+    err instanceof Deno.errors.NotADirectory;
 }
 
 /** A file or folder that could not be read, even after making it readable. */
@@ -234,11 +236,21 @@ export type MakeReadable = (path: string, mode: number) => Promise<void>;
 
 const chmod: MakeReadable = (path, mode) => Deno.chmod(path, mode);
 
-/** One folder's entries, by lstat, sorted; an entry gone meanwhile is left out. */
+/**
+ * One folder's entries, by lstat, sorted. A folder below the root that is
+ * gone by the time it is read has no entries, and an entry gone meanwhile is
+ * left out: what was deleted during a walk is simply gone, not an error. The
+ * root itself must be there.
+ */
 async function listFolder(root: string, rel: string): Promise<WalkEntry[]> {
   const dir = rel ? join(root, rel) : root;
   const names: string[] = [];
-  for await (const e of Deno.readDir(dir)) names.push(e.name);
+  try {
+    for await (const e of Deno.readDir(dir)) names.push(e.name);
+  } catch (err) {
+    if (rel && isGone(err)) return [];
+    throw err;
+  }
   names.sort();
   const entries: WalkEntry[] = [];
   for (const name of names) {
@@ -247,7 +259,7 @@ async function listFolder(root: string, rel: string): Promise<WalkEntry[]> {
     try {
       entries.push({ rel: r, path, info: await Deno.lstat(path) });
     } catch (err) {
-      if (!(err instanceof Deno.errors.NotFound)) throw err;
+      if (!isGone(err)) throw err;
     }
   }
   return entries;
@@ -289,11 +301,18 @@ export async function recordTree(
 ): Promise<Map<string, BaseEntry>> {
   const out = new Map<string, BaseEntry>();
   for await (const e of walk(root)) {
-    if (e.info.isSymlink) {
-      out.set(e.rel, { type: "symlink", target: await Deno.readLink(e.path) });
-    } else if (e.info.isDirectory) out.set(e.rel, { type: "dir" });
-    else if (e.info.isFile) {
-      out.set(e.rel, { type: "file", sha256: await sha256File(e.path) });
+    try {
+      if (e.info.isSymlink) {
+        out.set(e.rel, {
+          type: "symlink",
+          target: await Deno.readLink(e.path),
+        });
+      } else if (e.info.isDirectory) out.set(e.rel, { type: "dir" });
+      else if (e.info.isFile) {
+        out.set(e.rel, { type: "file", sha256: await sha256File(e.path) });
+      }
+    } catch (err) {
+      if (!isGone(err)) throw err; // gone meanwhile: left out
     }
   }
   return out;

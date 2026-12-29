@@ -6,6 +6,7 @@ import {
   copyTree,
   type InitRecord,
   makeBase,
+  readableWalk,
   readCandidateFiles,
   recordInit,
   recordTree,
@@ -13,6 +14,7 @@ import {
   treeSize,
   selectEntries,
   sha256Hex,
+  walk,
   writeCommit,
 } from "./workspace.ts";
 import { caseInsensitive, commitFromEntries, type Entry, newRepo } from "../testkit_test.ts";
@@ -287,6 +289,66 @@ Deno.test("treeSize (round 2): a mode-000 or mode-0400 folder is made readable a
       assert(threw, name);
       await Deno.chmod(join(root, name), 0o700);
     }
+  } finally {
+    await removeTree(root);
+  }
+});
+
+/** A tree with a/inner.txt, b/deep/inner.txt and c.txt, each 5 bytes. */
+async function threeEntries(): Promise<string> {
+  const root = await Deno.makeTempDir({ prefix: "pp-gone-" });
+  await Deno.mkdir(join(root, "a"));
+  await Deno.writeTextFile(join(root, "a/inner.txt"), "12345");
+  await Deno.mkdir(join(root, "b/deep"), { recursive: true });
+  await Deno.writeTextFile(join(root, "b/deep/inner.txt"), "12345");
+  await Deno.writeTextFile(join(root, "c.txt"), "12345");
+  return root;
+}
+
+Deno.test("walks (round 3): a folder deleted between listing and reading is simply gone, in every walk", async () => {
+  for (const which of ["walk", "readableWalk"] as const) {
+    const root = await threeEntries();
+    try {
+      const seen: string[] = [];
+      const it = which === "walk" ? walk(root) : readableWalk(root);
+      for await (const e of it) {
+        seen.push(e.rel);
+        // Listed (its entry was read), then deleted before the walk reads it.
+        if (e.rel === "a" || e.rel === "b/deep") await Deno.remove(e.path, { recursive: true });
+      }
+      assertEquals(seen, ["a", "b", "b/deep", "c.txt"], which);
+    } finally {
+      await removeTree(root);
+    }
+  }
+});
+
+Deno.test("treeSize (round 3): a folder deleted during the walk is gone, not unmeasured", async () => {
+  const root = await threeEntries();
+  try {
+    // a can't be listed; by the time it is made readable, it has been deleted.
+    await Deno.chmod(join(root, "a"), 0o000);
+    const size = await treeSize(root, async (path) => {
+      await Deno.chmod(path, 0o700);
+      await Deno.remove(path, { recursive: true });
+    });
+    assertEquals(size, 10);
+  } finally {
+    await removeTree(root);
+  }
+});
+
+Deno.test("recordTree (round 3): a file or folder gone during the base record is left out", async () => {
+  const root = await threeEntries();
+  try {
+    const seen: string[] = [];
+    for await (const e of walk(root)) {
+      seen.push(e.rel);
+      if (e.rel === "b") await Deno.remove(e.path, { recursive: true });
+    }
+    assertEquals(seen, ["a", "a/inner.txt", "b", "c.txt"]);
+    const rec = await recordTree(root);
+    assertEquals([...rec.keys()].sort(), ["a", "a/inner.txt", "c.txt"]);
   } finally {
     await removeTree(root);
   }

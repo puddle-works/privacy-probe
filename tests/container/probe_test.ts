@@ -172,6 +172,17 @@ Deno.test({ name: "AC6 needs-network: not probed, needs the network; an input th
   await noTrace(r);
 } });
 
+Deno.test({ name: "AC6 exits (round 3): a harmless method stopped at the time limit is not probed and leaves no leak; the echo's shape before a throw or Deno.exit(0) is found", ignore: !!skip, fn: async () => {
+  const r = await probeFixture("exits", { timeoutSeconds: 10 });
+  // swamp's lock, left by the stopped run with holder $USER@host, is swamp's own record.
+  assertEquals(leaksOf(r.result, (l) => l.method === "hangs"), [], JSON.stringify(r.result.leaks));
+  assert(r.result.notProbed.some((n) => n.method === "hangs"), JSON.stringify(r.result.notProbed));
+  for (const m of ["throws", "exits"]) {
+    assert(leaksOf(r.result, (l) => l.method === m && l.run === "planted" && l.location === "standard output" && l.kind === "email address" && l.route === "argument").length > 0, m);
+  }
+  await noTrace(r);
+} });
+
 Deno.test({ name: "AC7 ignores-args: no finding from swamp's own records; and the record paths are pinned", ignore: !!skip, fn: async () => {
   const r = await probeFixture("ignores-args");
   assertEquals(r.result.leaks, [], JSON.stringify(r.result.leaks));
@@ -300,6 +311,8 @@ Deno.test({ name: "two-types (S1, T2): a type that throws at load and an untyped
   assertEquals(r.result.verdict, "incomplete");
   const types = r.result.notProbedOther.filter((o) => o.kind === "type").map((o) => o.name).sort();
   assert(types.includes("extensions/models/untyped.ts"), JSON.stringify(types));
+  // S1: broken.ts throws at load unconditionally; describing it fails on the host (swamp 20261229.183410.0).
+  assert(types.includes("@example/two-types-broken"), JSON.stringify(types));
   // NEEDS THE KEY: whether a model that throws at load stops swamp describing the others.
   console.log("clean type probed:", r.result.probed, "types not described:", types);
   const { found, missed } = answerTexts(r.result);

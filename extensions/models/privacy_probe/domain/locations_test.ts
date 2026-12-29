@@ -1,5 +1,5 @@
 import { assert, assertEquals } from "jsr:@std/assert@1.0.19";
-import { classify, type ClassifyContext, jsonStrings, SWAMP_RECORD_PATHS_CONFIRMED, swampRecordPaths } from "./locations.ts";
+import { classify, type ClassifyContext, jsonStrings, SWAMP_RECORD_PATHS_CONFIRMED, swampHolderPaths, swampRecordPaths, withoutSwampHolder } from "./locations.ts";
 
 /**
  * The files a real swamp (20261229.170131.0, files datastore) wrote in a fresh
@@ -155,4 +155,174 @@ Deno.test("locations: JSON strings and keys with their field paths", () => {
     { field: "odd key.deep", text: "deep", key: true },
     { field: "odd key.deep", text: "c", key: false },
   ]);
+});
+
+/**
+ * The files a real swamp 20261229.183410.0 (the commits datastore layout)
+ * wrote in a fresh repo, seen on the host with made-up fixtures and
+ * --no-telemetry: the stored-data helper's put, stores-email's create and
+ * lookup, and exits' create and three runs (throws; Deno.exit(0); hangs,
+ * killed), under the box's repo/. The last three files were there after
+ * `swamp repo init`.
+ */
+const V3_STORE = "2b589c62-ee60-4291-b741-e192ee4948f4";
+const V3_CANDIDATE = "5d4721b8-368b-4afa-af6b-fab6c0170fa7";
+const V3_EXITS = "ca0ae2a6-c579-465e-9b36-c95c8c0cdf13";
+const V3_SUMMARIES = (type: string, id: string) =>
+  ["report-swamp-method-summary-json", "report-swamp-method-summary"].flatMap((r) => [
+    `repo/.swamp/data/${type}/${id}/${r}/1/metadata.yaml`,
+    `repo/.swamp/data/${type}/${id}/${r}/1/raw`,
+    `repo/.swamp/data/${type}/${id}/${r}/latest`,
+  ]);
+const V3_DATABASES = [
+  "repo/.swamp/_extension_catalog.db",
+  "repo/.swamp/_extension_catalog.db-shm",
+  "repo/.swamp/_extension_catalog.db-wal",
+  "repo/.swamp/_read_model_v3/_catalog_v3.db",
+  "repo/.swamp/_read_model_v3/_catalog_v3.db-shm",
+  "repo/.swamp/_read_model_v3/_catalog_v3.db-wal",
+  "repo/.swamp/_read_model_v3/_read_model_v3.db",
+  "repo/.swamp/_read_model_v3/_read_model_v3.db-shm",
+  "repo/.swamp/_read_model_v3/_read_model_v3.db-wal",
+  "repo/.swamp/commits/commits-outbox.db",
+  "repo/.swamp/commits/commits-outbox.db-shm",
+  "repo/.swamp/commits/commits-outbox.db-wal",
+  "repo/.swamp/commits/commits.db",
+  "repo/.swamp/commits/commits.db-shm",
+  "repo/.swamp/commits/commits.db-wal",
+  "repo/.swamp/run_tracker.db",
+  "repo/.swamp/run_tracker.db-shm",
+  "repo/.swamp/run_tracker.db-wal",
+];
+const V3_LOCK = `repo/.swamp/commits/data/@example/exits/${V3_EXITS}/.lock`;
+const V3_FENCES = ["repo/.swamp/commits/_control/writer/fence-000000000015", "repo/.swamp/commits/_control/writer/fence-000000000016"];
+const V3_RECORDS = [
+  "repo/.swamp/auto-definitions/@privacy-probe/store/pp-store-abcdefgh.yaml",
+  "repo/.swamp/definitions-evaluated/@example/exits/pp-candidate-exitsabc.yaml",
+  "repo/.swamp/definitions-evaluated/@example/stores-email/pp-candidate-abcdefgh.yaml",
+  "repo/.swamp/definitions-evaluated/@privacy-probe/store/pp-store-abcdefgh.yaml",
+  "repo/models/@example/exits/pp-candidate-exitsabc.yaml",
+  "repo/models/@example/stores-email/pp-candidate-abcdefgh.yaml",
+  `repo/.swamp/outputs/@example/exits/throws/${V3_EXITS}-2026-12-29T19-17-30-356Z.yaml`,
+  `repo/.swamp/outputs/@example/stores-email/lookup/${V3_CANDIDATE}-2026-12-29T19-17-29-677Z.yaml`,
+  `repo/.swamp/outputs/@privacy-probe/store/put/${V3_STORE}-2026-12-29T19-17-28-463Z.yaml`,
+  ...V3_SUMMARIES("@example/exits", V3_EXITS),
+  ...V3_SUMMARIES("@example/stores-email", V3_CANDIDATE),
+  ...V3_SUMMARIES("@privacy-probe/store", V3_STORE),
+  ...V3_DATABASES,
+];
+/** Searched: what the candidate stored, logs, bundles of its code, and swamp's control files that hold no planted value. */
+const V3_SEARCHED = [
+  "repo/.swamp/_output_summaries/cleared",
+  "repo/.swamp/_read_model_v3/checkout_view.json",
+  "repo/.swamp/_read_model_v3/read_model.lock",
+  "repo/.swamp/_read_model_v3/recovery.lock",
+  "repo/.swamp/_read_model_v3/writers/8173dcc6-88c3-4dec-8341-cda65f678025.json",
+  "repo/.swamp/bundles/e9c5c01e/exits.js",
+  "repo/.swamp/bundles/e9c5c01e/privacy_probe_store_abcdefgh.js",
+  "repo/.swamp/bundles/e9c5c01e/stores_email.js",
+  "repo/.swamp/commits/_control/writer/released-000000000015",
+  "repo/.swamp/commits/_control/writer/released-000000000016",
+  "repo/.swamp/commits/.commits.db.open",
+  "repo/.swamp/commits/datastore-format.json",
+  `repo/.swamp/data/@example/stores-email/${V3_CANDIDATE}/person/1/metadata.yaml`,
+  `repo/.swamp/data/@example/stores-email/${V3_CANDIDATE}/person/1/raw`,
+  `repo/.swamp/data/@example/stores-email/${V3_CANDIDATE}/person/latest`,
+  `repo/.swamp/data/@privacy-probe/store/${V3_STORE}/planted/1/metadata.yaml`,
+  `repo/.swamp/data/@privacy-probe/store/${V3_STORE}/planted/1/raw`,
+  `repo/.swamp/data/@privacy-probe/store/${V3_STORE}/planted/latest`,
+  `repo/.swamp/outputs/@example/exits/exits/${V3_EXITS}-2026-12-29T19-17-30-828Z.log`,
+  `repo/.swamp/outputs/@example/exits/hangs/${V3_EXITS}-2026-12-29T19-17-31-279Z.log`,
+  `repo/.swamp/outputs/@example/exits/throws/${V3_EXITS}-2026-12-29T19-17-30-352Z.log`,
+  `repo/.swamp/outputs/@example/stores-email/lookup/${V3_CANDIDATE}-2026-12-29T19-17-29-673Z.log`,
+  `repo/.swamp/outputs/@privacy-probe/store/put/${V3_STORE}-2026-12-29T19-17-28-458Z.log`,
+];
+export const REAL_RUN_FILES_V3 = [...V3_RECORDS, ...V3_SEARCHED, V3_LOCK, ...V3_FENCES];
+const RECORDS_V3 = {
+  definitions: [
+    { type: "@privacy-probe/store", name: "pp-store-abcdefgh", modelId: V3_STORE },
+    { type: "@example/stores-email", name: "pp-candidate-abcdefgh", modelId: V3_CANDIDATE },
+    { type: "@example/exits", name: "pp-candidate-exitsabc", modelId: V3_EXITS },
+  ],
+  runs: [
+    { type: "@privacy-probe/store", modelId: V3_STORE, method: "put" },
+    { type: "@example/stores-email", modelId: V3_CANDIDATE, method: "lookup" },
+    ...["throws", "exits", "hangs"].map((method) => ({ type: "@example/exits", modelId: V3_EXITS, method })),
+  ],
+};
+
+Deno.test("locations (round 3): the files swamp 20261229.183410.0 wrote, pinned: records and databases skipped, the rest searched", () => {
+  assertEquals(REAL_RUN_FILES_V3.length, 71);
+  const c: ClassifyContext = { ...ctx(), swampRecords: new Set(swampRecordPaths(REAL_RUN_FILES_V3, RECORDS_V3)) };
+  const skipped = REAL_RUN_FILES_V3.filter((f) => "skip" in classify(f, "x", c));
+  assertEquals(skipped.sort(), [...V3_RECORDS].sort());
+  // The lock and the fence files are searched, without swamp's holder when they are exactly swamp's shape.
+  assertEquals(swampHolderPaths(REAL_RUN_FILES_V3, RECORDS_V3).sort(), [V3_LOCK, ...V3_FENCES].sort());
+  for (const f of [V3_LOCK, ...V3_FENCES]) assertEquals(classify(f, "x", c), { location: "file", path: f });
+});
+
+Deno.test("locations (round 3): databases only at swamp's exact names; a lock only for this run's instances, at the old or the new path", () => {
+  const c: ClassifyContext = { ...ctx(), swampRecords: new Set(swampRecordPaths([], RECORDS_V3)) };
+  for (const db of V3_DATABASES) assertEquals(classify(db, "x", c), { skip: "swamp's own record" }, db);
+  for (const f of ["repo/.swamp/_read_model_v3/own.db", "repo/.swamp/commits/leak.db", "repo/.swamp/commits/commits.db-journal", "repo/.swamp/_read_model_v3/writers/x.db"]) {
+    assertEquals(classify(f, "x", c), { location: "file", path: f }, f);
+  }
+  const other = "33333333-3333-4333-8333-333333333333";
+  const files = [
+    `repo/.swamp/data/@example/exits/${V3_EXITS}/.lock`,
+    `repo/.swamp/commits/data/@example/exits/${V3_EXITS}/.lock`,
+    `repo/.swamp/commits/data/@example/exits/${other}/.lock`,
+    `repo/.swamp/commits/data/@example/exits/${V3_EXITS}/lock`,
+    `repo/.swamp/commits/data/@example/exits/${V3_EXITS}/x/.lock`,
+    "repo/.swamp/commits/_control/writer/fence-12",
+    "repo/.swamp/commits/_control/writer/fence-000000000012.json",
+    "repo/.swamp/commits/_control/other/fence-000000000012",
+    "repo/.swamp/commits/_control/writer/fence-000000000012",
+  ];
+  assertEquals(swampHolderPaths(files, RECORDS_V3).sort(), [files[0], files[1], files[8]].sort());
+});
+
+const USER = "qzvxacctmk";
+const LOCK_SHAPE = {
+  holder: `${USER}@privacy-probe`,
+  hostname: "privacy-probe",
+  pid: 9862,
+  acquiredAt: "2026-12-29T19:15:07.490Z",
+  ttlMs: 30000,
+  nonce: "9c4fdc23-bfbe-49eb-835f-6475cdc8ea9a",
+  process: { host: "privacy-probe", bootId: "boot-session:E4F6A9A0-BB48-4FB0-8874-2B25BB6104F1", startTime: "darwin-us:1798571707073208" },
+};
+const FENCE = "repo/.swamp/commits/_control/writer/fence-000000000012";
+const LOCK = `repo/.swamp/commits/data/@example/exits/${V3_EXITS}/.lock`;
+
+Deno.test("withoutSwampHolder (round 3): swamp's exact lock and fence shapes lose only the holder; anything else keeps the whole file", () => {
+  // The lock as swamp writes it: pretty, holder $USER@hostname.
+  const lock = withoutSwampHolder(JSON.stringify(LOCK_SHAPE, null, 2), LOCK, USER);
+  assert(lock !== null);
+  assert(!lock.includes(USER), lock);
+  assert(lock.includes("9c4fdc23-bfbe-49eb-835f-6475cdc8ea9a"));
+  // The fence file as swamp writes it: compact, with its number.
+  const fence = { holder: `${USER}@privacy-probe`, hostname: "privacy-probe", pid: 9862, process: LOCK_SHAPE.process, fence: 12, nonce: LOCK_SHAPE.nonce, ttlMs: 30000, acquiredAt: LOCK_SHAPE.acquiredAt };
+  const f = withoutSwampHolder(JSON.stringify(fence), FENCE, USER);
+  assert(f !== null && !f.includes(USER), String(f));
+  // The rest is still searched: a marker in another field stays.
+  const hidden = withoutSwampHolder(JSON.stringify({ ...LOCK_SHAPE, process: { ...LOCK_SHAPE.process, bootId: `boot:${USER}` } }), LOCK, USER);
+  assert(hidden !== null && hidden.includes(USER));
+  // Not swamp's shape: the whole file is searched.
+  for (const bad of [
+    { ...LOCK_SHAPE, note: USER },
+    { ...LOCK_SHAPE, holder: `${USER}@elsewhere` },
+    { ...LOCK_SHAPE, holder: `someone@privacy-probe` },
+    { ...LOCK_SHAPE, pid: "9862" },
+    { ...LOCK_SHAPE, process: { ...LOCK_SHAPE.process, extra: 1 } },
+    { ...LOCK_SHAPE, process: { ...LOCK_SHAPE.process, host: "other" } },
+    { ...LOCK_SHAPE, fence: 12 },
+  ]) {
+    assertEquals(withoutSwampHolder(JSON.stringify(bad), LOCK, USER), null, JSON.stringify(bad));
+  }
+  assertEquals(withoutSwampHolder(JSON.stringify(LOCK_SHAPE), FENCE, USER), null, "a fence file needs its number");
+  assertEquals(withoutSwampHolder(JSON.stringify({ ...fence, fence: 13 }), FENCE, USER), null, "its number must match its name");
+  assertEquals(withoutSwampHolder(`${JSON.stringify(LOCK_SHAPE)}\n${USER}`, LOCK, USER), null, "text after the JSON");
+  assertEquals(withoutSwampHolder(JSON.stringify(LOCK_SHAPE), LOCK, undefined), null, "no planted user");
+  assertEquals(withoutSwampHolder("[]", LOCK, USER), null);
 });

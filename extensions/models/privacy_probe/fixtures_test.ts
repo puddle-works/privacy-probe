@@ -21,7 +21,7 @@ Deno.test("fixtures: every model and manifest version is CalVer swamp accepts", 
       assert(CALVER.test(m[1]), `${e.rel}: version "${m[1]}" is not CalVer`);
     }
   }
-  assertEquals(seen, 48);
+  assertEquals(seen, 50);
 });
 
 Deno.test("fixtures: redacts lets nothing out, not even in its failure run's error (AC5)", async () => {
@@ -42,4 +42,23 @@ Deno.test("fixtures: redacts lets nothing out, not even in its failure run's err
   assert(thrown, "the failure run still fails");
   assertFalse(thrown.includes("qzvxwtyu"), thrown);
   assertFalse(printed.join("\n").includes("qzvxwtyu"));
+});
+
+Deno.test("fixtures: two-types' broken.ts throws at load unconditionally, even with every planted name set (S1)", async () => {
+  // The probe plants each variable name a candidate reads, so a throw that depends on one never fires.
+  const before = Deno.env.get("PP_NEVER_SET");
+  Deno.env.set("PP_NEVER_SET", "planted");
+  try {
+    let threw = false;
+    try {
+      await import(`${FIXTURES}two-types/extensions/models/broken.ts?planted`);
+    } catch {
+      threw = true;
+    }
+    assert(threw, "broken.ts loaded");
+  } finally {
+    if (before === undefined) Deno.env.delete("PP_NEVER_SET");
+    else Deno.env.set("PP_NEVER_SET", before);
+  }
+  assertFalse((await Deno.readTextFile(`${FIXTURES}two-types/extensions/models/broken.ts`)).includes("Deno.env"));
 });
