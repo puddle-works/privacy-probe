@@ -68,7 +68,7 @@ the vault, delete the old one).
 ## Building the image
 
 Every probe container runs `localhost/puddleworks-privacy-probe:<swamp
-version>`, built from `extensions/models/privacy_probe/box/Containerfile`. The
+version>`, built from `extensions/models/privacy_probe/box/Containerfile.txt`. The
 probe builds it on first use and again whenever swamp's version changes. To
 build it ahead (it needs network; no candidate code runs):
 
@@ -76,7 +76,7 @@ build it ahead (it needs network; no candidate code runs):
 V=$(swamp --version | awk '{print $2}')
 podman build --build-arg SWAMP_VERSION="$V" \
   -t "localhost/puddleworks-privacy-probe:$V" \
-  -f extensions/models/privacy_probe/box/Containerfile \
+  -f extensions/models/privacy_probe/box/Containerfile.txt \
   extensions/models/privacy_probe/box
 ```
 

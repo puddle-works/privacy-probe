@@ -11,7 +11,7 @@ additionalFiles:
   - README.md
   - LICENSE
   - privacy-probe.app-definition.json
-  - extensions/models/privacy_probe/box/Containerfile
+  - extensions/models/privacy_probe/box/Containerfile.txt
   - extensions/models/privacy_probe/box/selfcheck.ts
   - extensions/models/privacy_probe/box/store.ts
 models:

@@ -8,7 +8,7 @@
 #
 #   podman build --build-arg SWAMP_VERSION=<version> \
 #     -t localhost/puddleworks-privacy-probe:<version> \
-#     -f Containerfile .
+#     -f Containerfile.txt .
 
 FROM docker.io/library/debian:bookworm-slim
 

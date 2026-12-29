@@ -120,7 +120,7 @@ const leaksOf = (r: Result, f: (l: Result["leaks"][number]) => boolean) => r.lea
 Deno.test({ name: "container: the image is built for the running swamp's version", ignore: !!skip, fn: async () => {
   const version = await hostSwampVersion();
   const p = new RealPodman();
-  assertEquals(await p.ensureImage(imageTag(version), version, join(BOX_FILES, "Containerfile")), null);
+  assertEquals(await p.ensureImage(imageTag(version), version, join(BOX_FILES, "Containerfile.txt")), null);
 } });
 
 Deno.test({ name: "AC1 stores-email: leaks found, stored result person, field contact, email address", ignore: !!skip, fn: async () => {

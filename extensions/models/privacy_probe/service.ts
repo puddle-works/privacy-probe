@@ -94,7 +94,7 @@ export interface ProbeArgs {
 export interface Ports {
   podman: Podman;
   now: () => Date;
-  /** The path of one of the extension's shipped files, e.g. "box/Containerfile". */
+  /** The path of one of the extension's shipped files, e.g. "box/Containerfile.txt". */
   extensionFile: (rel: string) => string;
   /** swamp's version, as `swamp --version` prints it after "swamp ". */
   swampVersion: () => Promise<string>;
@@ -380,7 +380,7 @@ async function stages(p: Probe, fixtures: Fixtures): Promise<void> {
   const built = await podman.ensureImage(
     image,
     version,
-    p.ports.extensionFile("box/Containerfile"),
+    p.ports.extensionFile("box/Containerfile.txt"),
   );
   if (built) return isolationFailed(p, built);
 
