@@ -1,0 +1,34 @@
+# The image every privacy probe container runs in (plan step "The image").
+#
+# A Debian slim base with swamp pinned to the version of the swamp that runs
+# the probe. Built on first use, and again when that version changes, as
+# localhost/puddleworks-privacy-probe:SWAMPVERSION. The build has network and
+# runs no candidate code. The installer is downloaded to a file, then run: it
+# is never piped into a shell.
+#
+#   podman build --build-arg SWAMP_VERSION=<version> \
+#     -t localhost/puddleworks-privacy-probe:<version> \
+#     -f Containerfile .
+
+FROM docker.io/library/debian:bookworm-slim
+
+ARG SWAMP_VERSION
+
+RUN test -n "${SWAMP_VERSION}" \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl git tar gzip \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL -o /tmp/swamp-install.sh https://swamp-club.com/install.sh \
+ && sh /tmp/swamp-install.sh -V "${SWAMP_VERSION}" -d /usr/local/bin \
+ && rm /tmp/swamp-install.sh \
+ && swamp --version
+
+RUN useradd --uid 1000 --no-create-home --home-dir /box/home probe \
+ && mkdir -p /box && chown probe /box
+
+USER probe
+WORKDIR /box/repo
+
+LABEL org.opencontainers.image.title="puddleworks-privacy-probe" \
+      org.puddleworks.privacy-probe.swamp-version="${SWAMP_VERSION}"
