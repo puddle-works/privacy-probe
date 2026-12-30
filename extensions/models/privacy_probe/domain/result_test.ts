@@ -46,7 +46,13 @@ Deno.test("result: strict, no unknown keys, no free kinds or forms", () => {
     { ...exampleResult(), leaks: [{ ...exampleResult().leaks[0], kind: "phone" }] },
     { ...exampleResult(), leaks: [{ ...exampleResult().leaks[0], form: "rot13" }] },
     { ...exampleResult(), leaks: [{ ...exampleResult().leaks[0], value: "x" }] },
+    { ...exampleResult(), findingsNotListed: [{ method: "lookup", findings: -1, keyPlaces: 0 }] },
+    { ...exampleResult(), findingsNotListed: [{ method: "lookup", findings: 1, keyPlaces: 0, sample: "x" }] },
     { ...exampleResult(), notProbedOther: [{ kind: "skill", name: "x" }] },
   ];
   for (const b of bad) assertEquals(ResultSchema.safeParse(b).success, false, JSON.stringify(b).slice(0, 80));
+});
+
+Deno.test("result: findings counted but not listed parse, and may be left out (round 5)", () => {
+  assertEquals(ResultSchema.safeParse({ ...exampleResult(), findingsNotListed: [{ method: "lookup", findings: 3, keyPlaces: 0 }] }).success, true);
 });

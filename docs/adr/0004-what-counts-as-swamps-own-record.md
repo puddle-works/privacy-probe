@@ -107,8 +107,8 @@ searched. Only that one object is parsed, and only up to 4 MiB; the rest of
 standard output is searched as text, in windows, so memory stays bounded
 whatever the candidate prints. A stored result is parsed for its field names
 up to the same 4 MiB; a larger one is searched in chunks, without field names.
-A type's describe output is read the same way: only its last object, up to
-4 MiB; a type whose describe JSON is larger could not be described. Parsed
+A type's describe output is read more strictly, as nothing in the box confirms
+it: ADR 0007. Parsed
 JSON and folder trees are walked with an explicit stack, never by recursion,
 so data the candidate nested 100,000 deep can't stop the probe; argument
 schemas are built at most 32 levels deep and 10,000 values per schema. Any

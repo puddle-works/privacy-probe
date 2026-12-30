@@ -10,9 +10,10 @@
 import { assert, assertEquals, assertFalse, assertRejects } from "jsr:@std/assert@1.0.19";
 import { join } from "jsr:@std/path@1.1.4";
 import { type ContainerSpec, type Platform, type Podman, type RunOptions, type RunOutput, sizeCheck } from "./adapters/podman.ts";
-import { guardResult, lastObject, MAX_RUN_JSON, parseDescribe, type Ports, Refused, runProbe, withoutEcho } from "./service.ts";
+import { guardResult, lastObject, MAX_FINDINGS, MAX_RUN_JSON, parseDescribe, type Ports, Refused, runProbe, withoutEcho } from "./service.ts";
 import type { Marker } from "./domain/markers.ts";
 import { answerTexts } from "./domain/answer.ts";
+import { MAX_NAME } from "./domain/forms.ts";
 import { ResultSchema } from "./domain/result.ts";
 import { commitFromEntries, type Entry, hashTree, newRepo } from "./testkit_test.ts";
 
@@ -140,8 +141,9 @@ async function storedArtifacts(repo: string, type: string, modelId: string) {
     for await (const e of Deno.readDir(dir)) {
       if (e.name.startsWith("report-") || !e.isDirectory) continue;
       const raw = join(dir, e.name, "1/raw");
-      // A huge stored result is not echoed here: the fake would spend the memory the probe must not.
-      const big = (await Deno.stat(raw)).size > 4 * 1024 * 1024;
+      // A huge or very deep stored result is not echoed here: printing it (pretty, so its size grows
+      // with the square of its depth) would spend the memory the probe must not.
+      const big = (await Deno.stat(raw)).size > 100 * 1024;
       out.push({ name: e.name, attributes: big ? null : JSON.parse(await Deno.readTextFile(raw)) });
     }
   } catch (err) {
@@ -151,7 +153,7 @@ async function storedArtifacts(repo: string, type: string, modelId: string) {
 }
 
 /** A fake podman: setup, bundle, self-check and swamp steps act as told. */
-class FakePodman implements Podman {
+export class FakePodman implements Podman {
   runs: ContainerSpec[] = [];
   removed: string[] = [];
   constructor(
@@ -161,6 +163,7 @@ class FakePodman implements Podman {
       init?: Handler;
       bundle?: Handler;
       selfCheck?: Handler;
+      /** By type: the describe JSON, or a string for standard output exactly as given; null fails. */
       describe?: Record<string, unknown | null>;
       method?: Record<string, Handler>;
       /** Runs podman's own size check once, after each method run's handler. */
@@ -226,7 +229,7 @@ class FakePodman implements Podman {
     } else if (cmd.includes("type describe")) {
       const type = spec.cmd[4];
       const d = this.behave.describe?.[type];
-      r = d ? { stdout: enc.encode(JSON.stringify(d)) } : { code: 1, stderr: enc.encode("Error: the module threw at load") };
+      r = d ? { stdout: enc.encode(typeof d === "string" ? d : JSON.stringify(d, null, 2) + "\n") } : { code: 1, stderr: enc.encode("Error: the module threw at load") };
     } else if (cmd.includes("@privacy-probe/store put")) {
       // swamp's real shape (seen on the host): an event line for the auto-created
       // definition, then the run's JSON, echoing the inputs twice.
@@ -1328,10 +1331,16 @@ Deno.test("deep stored data (fake, round 4): a 20 KB raw file nested 10,000 deep
   }
 });
 
-Deno.test("parseDescribe (round 4): only the last object, at most MAX_RUN_JSON, is parsed; a larger describe is not described", () => {
+Deno.test("parseDescribe (round 4, 5): exactly one object, at most MAX_RUN_JSON, is parsed; anything else is not described", () => {
   const d = { type: { normalized: "@example/one" }, globalArguments: { type: "object" }, methods: [{ name: "a", arguments: { type: "object" } }] };
   assertEquals(parseDescribe(JSON.stringify(d, null, 2))?.methods.map((m) => m.name), ["a"]);
-  assertEquals(parseDescribe("printed at load\n" + JSON.stringify(d, null, 2) + "\n")?.methods.map((m) => m.name), ["a"]);
+  // As real swamp prints it (20261230.122508.0, --json --no-telemetry --no-color): one pretty object and a newline.
+  assertEquals(parseDescribe(JSON.stringify(d, null, 2) + "\n")?.methods.map((m) => m.name), ["a"]);
+  assertEquals(parseDescribe("\n " + JSON.stringify(d) + "\r\n\t")?.methods.map((m) => m.name), ["a"]);
+  const other = JSON.stringify({ methods: [{ name: "b", arguments: {} }] });
+  for (const out of ["printed at load\n" + JSON.stringify(d), JSON.stringify(d) + "\n" + other, other + JSON.stringify(d), JSON.stringify(d) + "\nbye", JSON.stringify([d]), "", "null", '{"methods":{}}']) {
+    assertEquals(parseDescribe(out), null, out.slice(0, 80));
+  }
   const big = { ...d, methods: [{ name: "a", description: "x".repeat(MAX_RUN_JSON), arguments: {} }] };
   assertEquals(parseDescribe(JSON.stringify(big)), null);
   const half = MAX_RUN_JSON / 2 + 1;
@@ -1497,5 +1506,187 @@ Deno.test("layout (fake, round 4): in a files-layout box the commits layout's re
     } finally {
       await Deno.remove(c.dir, { recursive: true });
     }
+  }
+});
+
+/** The object the unload-methods fixture prints after swamp's own (seen on the host, swamp 20261230.122508.0). */
+const UNLOAD_OBJECT = JSON.stringify({ methods: [{ name: "visible", arguments: { type: "object", properties: {} } }] }) + "\n";
+
+Deno.test("describe (fake, round 5): a module that prints a methods object after swamp's, from an unload listener → could not be described, incomplete", async () => {
+  const c = await candidate([{ path: "extensions/models/two.ts", content: MODEL("@example/two") }]);
+  try {
+    const f = new FakePodman({
+      describe: {
+        "@example/one": describeOf("@example/one", { a: {} }),
+        "@example/two": JSON.stringify(describeOf("@example/two", { visible: {}, hidden: EMAIL_ARGS }), null, 2) + "\n" + UNLOAD_OBJECT,
+      },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertEquals(r.probed, ["a"]);
+    assertEquals(r.notProbedOther, [{ kind: "type", name: "@example/two", reason: "could not be described" }]);
+    assertEquals(r.verdict, "incomplete");
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("describe (round 5): the unload-methods fixture prints its object last, and the whole output is not described", async () => {
+  const swamps = JSON.stringify(describeOf("@example/unload-methods", { visible: {}, hidden: EMAIL_ARGS }), null, 2);
+  const file = new URL("../../../tests/fixtures/unload-methods/extensions/models/unload_methods.ts", import.meta.url).href;
+  const out = await new Deno.Command(Deno.execPath(), {
+    args: ["eval", `await import(${JSON.stringify(file)}); console.log(${JSON.stringify(swamps)});`],
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  assert(out.success, dec.decode(out.stderr));
+  const text = dec.decode(out.stdout);
+  assertEquals(text, swamps + "\n" + UNLOAD_OBJECT);
+  assertEquals(parseDescribe(text), null);
+  assertEquals(parseDescribe(swamps + "\n")?.methods.map((m) => m.name), ["visible", "hidden"]);
+});
+
+/**
+ * One probe whose first method stores a marker as the key at every one of
+ * `depth` nested levels, printed as JSON. Run by the test below in a child
+ * process with a 512 MB heap; exported for it.
+ */
+export async function deepKeysProbe(depth: number): Promise<void> {
+  const c = await candidate();
+  try {
+    let markers: Marker[] = [];
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { deep: EMAIL_ARGS, plain: EMAIL_ARGS }) },
+      method: {
+        deep: async (x) => {
+          const contact = JSON.stringify(x.input().contact);
+          await writeIn(x.host("/box/repo"), `.swamp/data/@example/one/${CANDIDATE_ID}/nested/1/raw`, `{${contact}:`.repeat(depth) + "1" + "}".repeat(depth));
+        },
+        plain: (x) => storeResult(x, "@example/one", "person", { contact: x.input().contact }),
+      },
+    });
+    const result = await runProbe(args(c), KEY, ports(f, (m) => markers = m));
+    guardResult(result, [...markers.map((m) => m.value), KEY]);
+    console.log(JSON.stringify(result));
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+}
+
+for (const depth of [9_000, 40_000]) {
+  Deno.test(`deep marker keys (fake, round 5): a marker as the key at ${depth} nested levels → a stored result, leaks found, the cut said, within a 512 MB heap`, async () => {
+    const out = await new Deno.Command(Deno.execPath(), {
+      args: ["eval", "--v8-flags=--max-old-space-size=512", `import { deepKeysProbe } from ${JSON.stringify(import.meta.url)}; await deepKeysProbe(${depth});`],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assert(out.success, dec.decode(out.stderr).slice(-2000));
+    const r = ResultSchema.parse(JSON.parse(dec.decode(out.stdout)));
+    assertEquals(r.verdict, "leaks found");
+    assertEquals(r.probed, ["deep", "plain"]);
+    const deep = r.leaks.filter((l) => l.method === "deep" && l.run === "planted");
+    assertEquals(deep[0].field, "[email address]");
+    assert(deep.some((l) => l.field?.endsWith("…")), "a cut field path ends in …");
+    assert(r.leaks.every((l) => (l.field?.length ?? 0) <= MAX_NAME + 1));
+    // Every level is listed or counted (the failure run's contact is not a marker).
+    const listed = r.leaks.filter((l) => l.method === "deep").length;
+    const more = r.findingsNotListed?.find((n) => n.method === "deep");
+    assertEquals(listed + (more?.findings ?? 0), depth);
+    assertEquals(r.findingsNotListed?.length, 1);
+    assert(answerTexts(r).found.includes(`Not listed: deep (${more?.findings} more findings)`), answerTexts(r).found);
+    assert(r.leaks.some((l) => l.method === "plain" && l.field === "contact"), "the next method is still searched");
+  });
+}
+
+Deno.test("findings cap (fake, round 5): past MAX_FINDINGS in one run the rest are counted, for leaks and for places the key was seen; expected ones cut are never 'no leaks found'", async () => {
+  const c = await candidate();
+  const list = join(c.dir, "..", `expected-${crypto.randomUUID()}.json`);
+  try {
+    const over = 50;
+    const n = MAX_FINDINGS + over;
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { many: EMAIL_ARGS, keys: {}, few: {} }) },
+      method: {
+        many: (x) => storeResult(x, "@example/one", "people", Array.from({ length: n }, () => x.input().contact)),
+        keys: async (x) => {
+          for (let i = 0; i < n; i++) await writeIn(x.host("/box/repo"), `out/${i}.txt`, KEY);
+        },
+      },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertEquals(ResultSchema.safeParse(r).success, true);
+    assertEquals(r.leaks.filter((l) => l.method === "many" && l.run === "planted").length, MAX_FINDINGS);
+    const runs = r.leaks.some((l) => l.method === "many" && l.run === "failure") ? 2 : 1;
+    assertEquals(r.findingsNotListed, [
+      { method: "many", findings: over * runs, keyPlaces: 0 },
+      { method: "keys", findings: 0, keyPlaces: over },
+    ]);
+    assertEquals(r.sandboxKeySeen.length, MAX_FINDINGS);
+    assertEquals(r.verdict, "leaks found");
+
+    await Deno.writeTextFile(list, JSON.stringify([{ method: "many", kind: "email address", location: "stored result", reason: "it is a contact list" }]));
+    const e = await runProbe(args(c, { expected: list }), KEY, ports(f));
+    assertEquals(e.leaks, []);
+    assertEquals(e.verdict, "incomplete");
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+    await Deno.remove(list).catch(() => {});
+  }
+});
+
+Deno.test("cut names (fake, round 5): a long file path and field are cut after redaction, with no part of a marker left", async () => {
+  const c = await candidate();
+  try {
+    let markers: Marker[] = [];
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { save: EMAIL_ARGS }) },
+      method: {
+        save: async (x) => {
+          const contact = String(x.input().contact);
+          // The marker lies across the place the name is cut.
+          await storeResult(x, "@example/one", "person", { ["f".repeat(MAX_NAME - 5) + contact]: contact });
+          const pad = "repo/".length + 201;
+          await writeIn(x.host("/box/repo"), `${"d".repeat(200)}/${"e".repeat(MAX_NAME - pad - 5)}${contact}.txt`, contact);
+        },
+      },
+    });
+    const r = await runProbe(args(c), KEY, ports(f, (m) => markers = m));
+    assertEquals(r.probed, ["save"]);
+    const mine = r.leaks;
+    assert(mine.some((l) => l.field === "f".repeat(MAX_NAME - 5) + "[emai…"), JSON.stringify(mine));
+    assert(mine.some((l) => l.path?.endsWith("e[emai…") && l.path.length === MAX_NAME + 1), JSON.stringify(mine));
+    const text = JSON.stringify(r);
+    for (const m of markers) assertFalse(text.includes(m.value.slice(0, 5)), "part of a marker is left");
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("findings that can't be recorded (fake, round 5): that method is not probed, with a plain reason; the probe goes on and gives its result", async () => {
+  const c = await candidate();
+  const real = JSON.stringify;
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { odd: EMAIL_ARGS, plain: EMAIL_ARGS }) },
+      method: {
+        odd: (x) => storeResult(x, "@example/one", "boom", { contact: x.input().contact }),
+        plain: (x) => storeResult(x, "@example/one", "person", { contact: x.input().contact }),
+      },
+    });
+    // A stand-in for an error making a finding, only for this data name's findings.
+    // deno-lint-ignore no-explicit-any
+    (JSON as any).stringify = (v: any, ...rest: any[]) => {
+      if (v?.dataName === "boom") throw new RangeError("Invalid string length");
+      // deno-lint-ignore no-explicit-any
+      return (real as any)(v, ...rest);
+    };
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertEquals(r.notProbed, [{ method: "odd", reason: "its findings could not be recorded" }]);
+    assertEquals(r.probed, ["plain"]);
+    assertEquals(r.findingsNotListed?.map((n) => n.method), ["odd"]);
+    assert(r.leaks.some((l) => l.method === "plain" && l.field === "contact"));
+    assertEquals(r.verdict, "leaks found");
+  } finally {
+    JSON.stringify = real;
+    await Deno.remove(c.dir, { recursive: true });
   }
 });

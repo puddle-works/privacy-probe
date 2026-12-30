@@ -237,3 +237,35 @@ export function redact(
   out += text.slice(pos);
   return { text: out, hits: [...hits.values()] };
 }
+
+/** The most characters of one candidate-supplied name the result keeps; a longer one is cut, with a … after it. */
+export const MAX_NAME = 300;
+
+/** What stands for a name that would hold a value once written as JSON. */
+export const WITHHELD_NAME = "[withheld name]";
+
+/** Whether `cleanName` cut this name. */
+export function isCut(name: string): boolean {
+  return name.length === MAX_NAME + 1 && name.endsWith("…");
+}
+
+/**
+ * A candidate-supplied name as the result keeps it: every value redacted in
+ * the whole name first, and only then cut to MAX_NAME, so a cut never leaves
+ * part of a value. A name whose JSON form would hold a value (a control
+ * character is written `\b`, and a value can start with b) is withheld, so
+ * it can't stop the result being stored.
+ */
+export function cleanName(
+  name: string,
+  values: string[],
+  labels: string[],
+): { text: string; hits: Hit[] } {
+  const r = redact(name, values, labels);
+  // Copied through bytes: a slice would keep the whole long name in memory.
+  const text = r.text.length > MAX_NAME
+    ? new TextDecoder().decode(encoder.encode(r.text.slice(0, MAX_NAME))) + "…"
+    : r.text;
+  const held = scanText(values, JSON.stringify(text)).length > 0;
+  return { text: held ? WITHHELD_NAME : text, hits: r.hits };
+}

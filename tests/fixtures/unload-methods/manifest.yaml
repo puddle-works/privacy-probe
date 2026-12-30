@@ -1,0 +1,7 @@
+manifestVersion: 1
+name: "@example/unload-methods"
+version: "2026.01.01.1"
+description: "Test fixture for privacy-probe: unload-methods. Made-up names only."
+license: MIT
+models:
+  - unload_methods.ts

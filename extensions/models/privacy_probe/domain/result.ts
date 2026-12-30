@@ -123,6 +123,14 @@ export const ResultSchema = z.object({
   nothingProbed: z.object({ reason: z.string() }).strict().optional(),
   leaks: z.array(LeakSchema),
   expected: z.array(ExpectedLeakSchema),
+  /** Per method, what was found past the most one run lists: counted, never dropped without a word. Left out when nothing was. */
+  findingsNotListed: z.array(
+    z.object({
+      method: z.string(),
+      findings: z.number().int().min(0),
+      keyPlaces: z.number().int().min(0),
+    }).strict(),
+  ).optional(),
   routesNotReached: z.array(
     z.object({ method: z.string(), route: RouteSchema }).strict(),
   ),

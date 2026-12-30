@@ -50,7 +50,14 @@ import {
   parseExpected,
   parseFixtures,
 } from "./domain/files.ts";
-import { type Hit, redact, scanChunks, scanText } from "./domain/forms.ts";
+import {
+  cleanName,
+  type Hit,
+  isCut,
+  redact,
+  scanChunks,
+  scanText,
+} from "./domain/forms.ts";
 import {
   buildFromSchema,
   failureValues,
@@ -220,12 +227,21 @@ interface MethodInfo {
   globals: Record<string, unknown>;
 }
 
-/** Findings before redaction: raw candidate strings, redacted when the result is made. */
-interface RawLeak extends Omit<Leak, "method" | "dataName" | "field" | "path"> {
-  method: string;
-  dataName?: string;
-  field?: string;
-  path?: string;
+/**
+ * The most findings, and the most places the sandbox key was seen, that the
+ * result lists for one run (a method's planted or failure run, or describing
+ * one type). The rest are counted by method (`findingsNotListed`).
+ */
+export const MAX_FINDINGS = 200;
+
+const NOT_RECORDED = "its findings could not be recorded";
+
+/** What one run has added to the result so far. */
+interface RunFindings {
+  /** Findings listed, and those that only repeat a listed one once cut. */
+  used: number;
+  keyPlaces: number;
+  seen: Set<string>;
 }
 
 /** What a probe gathers before the result is made. */
@@ -237,8 +253,16 @@ class Probe {
   markers: Marker[] = [];
   values: string[] = [];
   labels: string[] = [];
-  leaks: RawLeak[] = [];
-  keySeen: string[] = [];
+  /** Redacted and cut as they are found, so what a run adds is bounded. */
+  leaks: Leak[] = [];
+  keySeen = new Set<string>();
+  /** Every method (or type) with a finding, as given. */
+  readonly found = new Set<string>();
+  /** By method as given: what was found but is not listed. */
+  notListed = new Map<string, { findings: number; keyPlaces: number }>();
+  /** Methods (or types) with a finding that could not be recorded. */
+  unrecorded = new Set<string>();
+  readonly #runs = new Map<string, RunFindings>();
   probed: string[] = [];
   notProbed: Array<{ method: string; reason: string }> = [];
   notProbedOther: Array<
@@ -290,32 +314,90 @@ class Probe {
     this.ports.log?.(line);
   }
 
-  /** Records hits in one place as leaks, or as the key seen there. */
+  /** A candidate-supplied name as the result keeps it: redacted, then cut. */
+  clean(name: string): string {
+    return cleanName(name, this.values, this.labels).text;
+  }
+
+  #cut(method: string, what: "findings" | "keyPlaces") {
+    const n = this.notListed.get(method) ?? { findings: 0, keyPlaces: 0 };
+    n[what]++;
+    this.notListed.set(method, n);
+  }
+
+  /**
+   * Records hits in one place as leaks, or as the key seen there, at most
+   * MAX_FINDINGS of each for one run; the rest are counted. A finding that
+   * can't be recorded is counted too, and its method is not probed: it never
+   * stops the probe. The field path is built only for a finding that is kept.
+   */
   record(hits: Hit[], method: string, run: "planted" | "failure", where: {
     location: Location;
     dataName?: string;
-    field?: string;
+    field?: () => string;
     path?: string;
     describe: string;
   }) {
+    if (hits.length === 0) return;
+    const id = `${run} ${method}`;
+    const so: RunFindings = this.#runs.get(id) ??
+      { used: 0, keyPlaces: 0, seen: new Set() };
+    this.#runs.set(id, so);
     for (const h of hits) {
-      if (h.id === this.keyId) {
-        this.keySeen.push(where.describe);
+      const isKey = h.id === this.keyId;
+      const m = this.markers[h.id];
+      if (!isKey && !m) continue;
+      const what = isKey ? "keyPlaces" : "findings";
+      if ((isKey ? so.keyPlaces : so.used) >= MAX_FINDINGS) {
+        this.#cut(method, what);
         continue;
       }
-      const m = this.markers[h.id];
-      if (!m) continue;
-      this.leaks.push({
-        method,
-        run,
-        route: m.route,
-        kind: m.kind,
-        location: where.location,
-        dataName: where.dataName,
-        field: where.field,
-        path: where.path,
-        form: h.form,
-      });
+      try {
+        if (isKey) {
+          const place = this.clean(where.describe);
+          if (this.keySeen.has(place)) {
+            // Two long places can be the same once cut.
+            if (isCut(place)) this.#cut(method, what);
+            continue;
+          }
+          this.keySeen.add(place);
+          so.keyPlaces++;
+          continue;
+        }
+        const field = where.field?.();
+        const names = {
+          ...(where.dataName !== undefined
+            ? { dataName: this.clean(where.dataName) }
+            : {}),
+          ...(field ? { field: this.clean(field) } : {}),
+          ...(where.path !== undefined ? { path: this.clean(where.path) } : {}),
+        };
+        const leak: Leak = {
+          method: this.clean(method),
+          run,
+          route: m.route,
+          kind: m.kind,
+          location: where.location,
+          ...names,
+          form: h.form,
+        };
+        const k = JSON.stringify(leak);
+        if (so.seen.has(k)) {
+          // A repeat of a listed finding, unless its name was cut: then it is another one that looks the same.
+          if (Object.values(names).some(isCut)) {
+            so.used++;
+            this.#cut(method, what);
+          }
+          continue;
+        }
+        so.seen.add(k);
+        this.found.add(method);
+        so.used++;
+        this.leaks.push(leak);
+      } catch {
+        this.unrecorded.add(method);
+        this.#cut(method, what);
+      }
     }
   }
 }
@@ -784,7 +866,7 @@ async function stages(p: Probe, fixtures: Fixtures): Promise<void> {
       );
       await searchOutput(p, out, type, "planted", `describing ${type}`);
       const described = parseDescribe(utf8(out.stdout));
-      if (out.code !== 0 || !described) {
+      if (out.code !== 0 || !described || p.unrecorded.has(type)) {
         p.notProbedOther.push({
           kind: "type",
           name: type,
@@ -861,11 +943,13 @@ function isolationFailed(p: Probe, reason: string) {
 }
 
 /**
- * The methods and global arguments in swamp's describe JSON for one type:
- * only the last object printed, as for a method run (`lastObject`), and only
- * if it is at most MAX_RUN_JSON, so memory stays bounded whatever the
- * candidate makes describe print. Null when there is none, or it is larger:
- * the type could not be described.
+ * The methods and global arguments in swamp's describe JSON for one type.
+ * swamp prints exactly one JSON object and a newline on standard output (seen
+ * on the host, 20261230.122508.0), so standard output must be one object and
+ * nothing else, whitespace aside: a module can print an object of its own
+ * before swamp's or, from an `unload` listener, after it. It is parsed only up
+ * to MAX_RUN_JSON, so memory stays bounded whatever the candidate makes
+ * describe print. Null for anything else: the type could not be described.
  */
 export function parseDescribe(
   stdout: string,
@@ -874,8 +958,10 @@ export function parseDescribe(
   globals: Record<string, unknown>;
 } | null {
   try {
-    const d = lastObject(stdout)?.value;
-    if (!d || !Array.isArray(d.methods)) return null;
+    const text = stdout.trim();
+    if (text.length > MAX_RUN_JSON) return null;
+    const d = JSON.parse(text);
+    if (!isObject(d) || !Array.isArray(d.methods)) return null;
     return {
       methods: d.methods.filter((m: { name?: unknown }) =>
         typeof m?.name === "string"
@@ -1161,9 +1247,9 @@ async function probeMethod(
     storeValues,
   });
   if (failure.succeeded) p.failureRunSucceeded.push(m.label);
-  if (failure.unreadable && p.probed.includes(m.label)) {
+  if (failure.unsearched && p.probed.includes(m.label)) {
     p.probed.splice(p.probed.indexOf(m.label), 1);
-    p.notProbed.push({ method: m.label, reason: UNREADABLE });
+    p.notProbed.push({ method: m.label, reason: failure.unsearched });
   }
 }
 
@@ -1182,7 +1268,12 @@ async function oneRun(
     storeInstance: string;
     storeValues: Record<string, string>;
   },
-): Promise<{ problem?: string; succeeded: boolean; unreadable: boolean }> {
+): Promise<{
+  problem?: string;
+  succeeded: boolean;
+  /** Why what the run left could not be searched or recorded in full. */
+  unsearched?: string;
+}> {
   const { podman } = p.ports;
   const box = await newBox(p, c.base);
   // Every host write first, each recorded; then the containers.
@@ -1215,7 +1306,7 @@ async function oneRun(
   let problem: string | undefined;
   let succeeded = false;
   let tooMuch = false;
-  let unreadable = false;
+  let unsearched: string | undefined;
   const step = async (cmd: string[]) => {
     const out = await podman.run(
       methodSpec({
@@ -1282,8 +1373,7 @@ async function oneRun(
     }
   } catch {
     // Unreadable, or any error a walk doesn't expect (a path too long for the host): this run, never the probe.
-    problem = UNREADABLE;
-    unreadable = true;
+    problem = unsearched = UNREADABLE;
   }
   if (!problem && (store.code !== 0 || store.unmeasured)) {
     problem = fail(store);
@@ -1337,13 +1427,15 @@ async function oneRun(
       user: c.plant.envMarkers.USER,
     });
     if (readProblem) {
-      problem = readProblem;
-      unreadable = true;
+      problem = unsearched = readProblem;
     }
+  }
+  if (!unsearched && p.unrecorded.has(m.label)) {
+    problem = unsearched = NOT_RECORDED;
   }
   await p.ports.hooks?.afterRun?.(box, m.label, run);
   await removeTree(box);
-  return { problem, succeeded, unreadable };
+  return { problem, succeeded, unsearched };
 }
 
 /** What the search needs: classification, and swamp's lock and fence records with the planted `$USER`. */
@@ -1432,7 +1524,7 @@ async function searchFile(
         p.record(scanText(p.values, s.text), method, run, {
           location: loc,
           dataName: where.dataName,
-          field: s.field || undefined,
+          field: () => s.field,
           describe: `the stored result ${where.dataName}`,
         });
       }
@@ -1513,16 +1605,16 @@ function makeResult(
   finishedAt: string,
   cleanup: { ok: boolean; problem?: string },
 ): Result {
-  const nameFindings: RawLeak[] = [];
+  const nameFindings: Leak[] = [];
   const clean = (
     text: string,
     as?: { location: Location; method: string },
   ): string => {
-    const r = redact(text, p.values, p.labels);
+    const r = cleanName(text, p.values, p.labels);
     if (as && r.hits.length) {
       for (const h of r.hits) {
         if (h.id === p.keyId) {
-          p.keySeen.push(as.location);
+          p.keySeen.add(as.location);
           continue;
         }
         const mk = p.markers[h.id];
@@ -1555,7 +1647,7 @@ function makeResult(
   const allMethods = new Set([
     ...p.probed,
     ...p.notProbed.map((n) => n.method),
-    ...p.leaks.map((l) => l.method),
+    ...p.found,
   ]);
   for (const m of allMethods) {
     clean(m, { location: "method name", method: methodLabel(m) });
@@ -1566,20 +1658,12 @@ function makeResult(
     }
   }
 
-  for (const l of p.leaks) {
-    push({
-      method: methodLabel(l.method),
-      run: l.run,
-      route: l.route,
-      kind: l.kind,
-      location: l.location,
-      ...(l.dataName !== undefined ? { dataName: clean(l.dataName) } : {}),
-      ...(l.field !== undefined ? { field: clean(l.field) } : {}),
-      ...(l.path !== undefined ? { path: clean(l.path) } : {}),
-      form: l.form,
-    });
-  }
-  for (const l of nameFindings) push(l as Leak);
+  for (const l of p.leaks) push(l);
+  for (const l of nameFindings) push(l);
+  const findingsNotListed = [...p.notListed].map(([method, n]) => ({
+    method: methodLabel(method),
+    ...n,
+  }));
 
   const { leaks, expected } = splitExpected(findings, expectedEntries);
   const notProbed = p.notProbed.map((n) => ({
@@ -1595,6 +1679,7 @@ function makeResult(
     typesNotDescribed,
     methodsNotProbed: notProbed.length,
     isolationOk: p.isolation.ok,
+    findingsNotListed: findingsNotListed.reduce((n, m) => n + m.findings, 0),
   });
   const result: Result = {
     candidate: clean(p.candidate),
@@ -1616,6 +1701,7 @@ function makeResult(
       : {}),
     leaks,
     expected,
+    ...(findingsNotListed.length ? { findingsNotListed } : {}),
     routesNotReached: p.routesNotReached.map((r) => ({
       method: methodLabel(r.method),
       route: r.route,
@@ -1626,7 +1712,7 @@ function makeResult(
     })),
     failureRunSucceeded: p.failureRunSucceeded.map(methodLabel),
     isolation: p.isolation,
-    sandboxKeySeen: [...new Set(p.keySeen.map((k) => clean(k)))],
+    sandboxKeySeen: [...p.keySeen],
     cleanup,
   };
   guardResult(result, p.values);

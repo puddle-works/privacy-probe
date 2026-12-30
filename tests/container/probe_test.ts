@@ -386,3 +386,11 @@ Deno.test({ name: "setup (needs the key): 4a leaves swamp's deno where SWAMP_DEN
   assertFalse(r.result.isolation.reason === "swamp's own deno was not found after setup", `swamp's deno is not at ${SWAMP_DENO_IN_HOME}`);
   await noTrace(r);
 } });
+
+Deno.test({ name: "unload-methods (round 5): a module that prints a methods object after swamp's describe → could not be described, incomplete", ignore: !!skip, fn: async () => {
+  const r = await probeFixture("unload-methods");
+  assertEquals(r.result.verdict, "incomplete");
+  assertEquals(r.result.probed, []);
+  assertEquals(r.result.notProbedOther.filter((o) => o.kind === "type").map((o) => o.name), ["@example/unload-methods"]);
+  await noTrace(r);
+} });

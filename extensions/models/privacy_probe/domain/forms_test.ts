@@ -1,5 +1,5 @@
 import { assert, assertEquals } from "jsr:@std/assert@1.0.19";
-import { redact, scanBytes, scanChunks, scanText } from "./forms.ts";
+import { cleanName, isCut, MAX_NAME, redact, scanBytes, scanChunks, scanText, WITHHELD_NAME } from "./forms.ts";
 
 const EMAIL = "qwertyzxcv@example.test";
 const HOME = "/home/plokmijnuh";
@@ -86,4 +86,24 @@ Deno.test("forms: redact replaces every form with its label and reports what it 
   assertEquals(out.hits.map((h) => h.id).sort(), [0, 1, 2]);
   assert(!out.text.includes("example.test"));
   assertEquals(redact("plain", [EMAIL], ["[e]"]).text, "plain");
+});
+
+Deno.test("cleanName (round 5): redacted in full first, then cut with a …; short names are unchanged", () => {
+  const value = "bqwertyuio@example.test";
+  const clean = (t: string) => cleanName(t, [value], ["[email address]"]);
+  assertEquals(clean("contact").text, "contact");
+  assertEquals(clean("a".repeat(MAX_NAME)).text, "a".repeat(MAX_NAME));
+  for (let before = MAX_NAME - 30; before <= MAX_NAME + 1; before++) {
+    const { text, hits } = clean("x".repeat(before) + value + "y".repeat(50));
+    assertEquals(hits.length, 1);
+    assertEquals(text, ("x".repeat(before) + "[email address]" + "y".repeat(50)).slice(0, MAX_NAME) + "…");
+    assertEquals(isCut(text), true);
+  }
+  assertEquals(isCut("short…"), false);
+});
+
+Deno.test("cleanName (round 5): a name that JSON would write with a value in it is withheld, so it can't stop the result being stored", () => {
+  // A backspace is written \\b in JSON: with the rest of the value after it, the stored text would hold the value.
+  const value = "bqwertyuio@example.test";
+  assertEquals(cleanName("\b" + value.slice(1), [value], ["[email address]"]).text, WITHHELD_NAME);
 });

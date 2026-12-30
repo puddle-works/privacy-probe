@@ -1,5 +1,6 @@
 import { assertEquals } from "jsr:@std/assert@1.0.19";
 import { decideVerdict, failureReason, splitExpected } from "./verdict.ts";
+import { MAX_NAME } from "./forms.ts";
 import type { Leak } from "./result.ts";
 
 const leak: Leak = {
@@ -20,6 +21,7 @@ const clean = {
   typesNotDescribed: 0,
   methodsNotProbed: 0,
   isolationOk: true,
+  findingsNotListed: 0,
 };
 
 Deno.test("verdict: leaks found wins", () => {
@@ -68,4 +70,17 @@ Deno.test("failure reasons: classified from the output, never its text", () => {
   assertEquals(failureReason({ output: "anything", timedOut: false, tooMuch: true, timeoutSeconds: 60 }), "wrote more than 2 GiB");
   assertEquals(failureReason({ output: "Error: boom qwerty@example.test", timedOut: false, tooMuch: false, timeoutSeconds: 60 }), "failed");
   assertEquals(failureReason({ output: "anything", timedOut: false, tooMuch: false, unmeasured: true, timeoutSeconds: 60 }), "what it wrote could not be measured");
+});
+
+Deno.test("verdict: findings counted but not listed are never 'no leaks found' (round 5)", () => {
+  assertEquals(decideVerdict({ ...clean, findingsNotListed: 1 }), "incomplete");
+  assertEquals(decideVerdict({ ...clean, findingsNotListed: 1, leaks: 1 }), "leaks found");
+});
+
+Deno.test("expected: a cut name never matches an entry that names it, as other names share its start (round 5)", () => {
+  const field = "a".repeat(MAX_NAME) + "…";
+  const cut: Leak = { ...leak, field };
+  const entry = { method: "lookup", kind: "email address", location: "stored result", reason: "r" } as const;
+  assertEquals(splitExpected([cut], [{ ...entry, field }]).leaks, [cut]);
+  assertEquals(splitExpected([cut], [entry]).leaks, []);
 });

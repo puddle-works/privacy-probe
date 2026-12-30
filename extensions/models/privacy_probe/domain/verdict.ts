@@ -5,7 +5,13 @@
  * @module
  */
 import type { ExpectedEntry } from "./files.ts";
+import { isCut } from "./forms.ts";
 import type { ExpectedLeak, Leak, Verdict } from "./result.ts";
+
+/** A cut name never equals one an entry gives: other names share its start. */
+function same(wanted: string, name: string | undefined): boolean {
+  return wanted === name && !isCut(name);
+}
 
 /** Splits findings into leaks and expected outputs (AC8). */
 export function splitExpected(
@@ -16,10 +22,11 @@ export function splitExpected(
   const expected: ExpectedLeak[] = [];
   for (const f of findings) {
     const match = entries.find((e) =>
-      e.method === f.method && e.kind === f.kind && e.location === f.location &&
-      (e.dataName === undefined || e.dataName === f.dataName) &&
-      (e.field === undefined || e.field === f.field) &&
-      (e.path === undefined || e.path === f.path)
+      same(e.method, f.method) && e.kind === f.kind &&
+      e.location === f.location &&
+      (e.dataName === undefined || same(e.dataName, f.dataName)) &&
+      (e.field === undefined || same(e.field, f.field)) &&
+      (e.path === undefined || same(e.path, f.path))
     );
     if (match) expected.push({ ...f, reason: match.reason });
     else leaks.push(f);
@@ -74,6 +81,8 @@ export interface VerdictInput {
   typesNotDescribed: number;
   methodsNotProbed: number;
   isolationOk: boolean;
+  /** Findings counted but not listed: any of them may be a leak. */
+  findingsNotListed: number;
 }
 
 /** Step 13: leaks found if any; else incomplete if anything was missed; else no leaks found. */
@@ -81,7 +90,7 @@ export function decideVerdict(v: VerdictInput): Verdict {
   if (v.leaks > 0) return "leaks found";
   if (
     v.nothingProbed || v.methodsKnown === 0 || v.typesNotDescribed > 0 ||
-    v.methodsNotProbed > 0 || !v.isolationOk
+    v.methodsNotProbed > 0 || !v.isolationOk || v.findingsNotListed > 0
   ) return "incomplete";
   return "no leaks found";
 }

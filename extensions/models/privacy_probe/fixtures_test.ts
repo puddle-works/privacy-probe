@@ -21,7 +21,7 @@ Deno.test("fixtures: every model and manifest version is CalVer swamp accepts", 
       assert(CALVER.test(m[1]), `${e.rel}: version "${m[1]}" is not CalVer`);
     }
   }
-  assertEquals(seen, 50);
+  assertEquals(seen, 52);
 });
 
 Deno.test("fixtures: redacts lets nothing out, not even in its failure run's error (AC5)", async () => {

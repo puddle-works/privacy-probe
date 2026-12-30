@@ -57,6 +57,16 @@ function capped(lines: string[]): string[] {
   ];
 }
 
+/** Items on one line, at most MAX_LINES of them. */
+function inline(items: string[]): string {
+  const more = items.length > MAX_LINES
+    ? `, … and ${items.length - MAX_LINES} more`
+    : "";
+  return items.slice(0, MAX_LINES).join(", ") + more;
+}
+
+const s = (n: number) => n === 1 ? "" : "s";
+
 function verdictText(r: Result): string {
   if (r.verdict === "leaks found") return `Leaks found: ${r.leaks.length}`;
   if (r.verdict === "no leaks found") return "No leaks found";
@@ -89,16 +99,24 @@ export function answerTexts(
     }. Methods probed: ${r.methodsProbed} of ${total}.`,
     ...capped(r.leaks.map((l) => `- ${l.method}: ${l.kind} in ${where(l)}`)),
   ];
+  const notListed = (r.findingsNotListed ?? []).map((n) => {
+    const what = [
+      ...(n.findings ? [`${n.findings} more finding${s(n.findings)}`] : []),
+      ...(n.keyPlaces
+        ? [
+          `${n.keyPlaces} more place${s(n.keyPlaces)} the sandbox key was seen`,
+        ]
+        : []),
+    ];
+    return `${n.method} (${what.join(", ")})`;
+  });
+  if (notListed.length) found.push(`Not listed: ${inline(notListed)}`);
   const missedItems = [
     ...r.notProbed.map((n) => `${n.method} (${n.reason})`),
     ...types.map((t) => `${t.name} (could not be described)`),
   ];
   if (missedItems.length) {
-    const shown = missedItems.slice(0, MAX_LINES);
-    const more = missedItems.length > MAX_LINES
-      ? `, … and ${missedItems.length - MAX_LINES} more`
-      : "";
-    found.push(`Not probed: ${shown.join(", ")}${more}`);
+    found.push(`Not probed: ${inline(missedItems)}`);
   }
 
   const missed = [

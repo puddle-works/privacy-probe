@@ -288,9 +288,32 @@ export function classify(
 
 /** One string in a JSON value: a key or a string value, with its field path. */
 export interface JsonString {
-  field: string;
+  /** Built when read: at every one of 40,000 nested levels, the paths together are gigabytes. */
+  readonly field: string;
   text: string;
   key: boolean;
+}
+
+/** One step of a field path, linked to the steps above it, so an open level holds only its own. */
+interface Step {
+  up: Step | null;
+  text: string;
+}
+
+function fieldPath(step: Step | null): string {
+  const parts: string[] = [];
+  for (let s = step; s; s = s.up) parts.push(s.text);
+  return parts.reverse().join("");
+}
+
+function jsonString(step: Step | null, text: string, key: boolean): JsonString {
+  return {
+    get field() {
+      return fieldPath(step);
+    },
+    text,
+    key,
+  };
 }
 
 /**
@@ -299,23 +322,26 @@ export interface JsonString {
  * recursion, so a value the candidate nested 100,000 deep can't run the probe
  * out of stack; memory grows with the depth, not the width.
  */
-export function* jsonStrings(value: unknown, path = ""): Generator<JsonString> {
-  // Each open array or object, with its field path and the next child to visit.
+export function* jsonStrings(value: unknown): Generator<JsonString> {
+  // Each open array or object, with the last step of its field path and the next child to visit.
   const open: Array<
     {
-      path: string;
+      path: Step | null;
       children: Array<[string, unknown]> | unknown[];
       keyed: boolean;
       next: number;
     }
   > = [];
-  let pending: { value: unknown; path: string } | null = { value, path };
+  let pending: { value: unknown; path: Step | null } | null = {
+    value,
+    path: null,
+  };
   while (pending || open.length) {
     if (pending) {
       const { value: v, path: at } = pending;
       pending = null;
       if (typeof v === "string") {
-        yield { field: at, text: v, key: false };
+        yield jsonString(at, v, false);
       } else if (Array.isArray(v)) {
         open.push({ path: at, children: v, keyed: false, next: 0 });
       } else if (v && typeof v === "object") {
@@ -336,11 +362,14 @@ export function* jsonStrings(value: unknown, path = ""): Generator<JsonString> {
     const i = top.next++;
     if (top.keyed) {
       const [k, child] = top.children[i] as [string, unknown];
-      const field = top.path ? `${top.path}.${k}` : k;
-      yield { field, text: k, key: true };
+      const field = { up: top.path, text: top.path ? `.${k}` : k };
+      yield jsonString(field, k, true);
       pending = { value: child, path: field };
     } else {
-      pending = { value: top.children[i], path: `${top.path}[${i}]` };
+      pending = {
+        value: top.children[i],
+        path: { up: top.path, text: `[${i}]` },
+      };
     }
   }
 }

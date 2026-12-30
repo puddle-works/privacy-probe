@@ -85,7 +85,7 @@
   "fixtures": [
     {
       "path": "tests/fixtures/",
-      "what": "One made-up candidate extension per folder, used by the container tests in tests/container/ (make test-container; AC1-AC9 and the P, Q, R and S tests); two-types holds a model file with no readable type name (T2) and one that throws at load unconditionally (S1); exits prints the echo's shape and then throws, calls Deno.exit(0) or runs until stopped (AC6, round 3)"
+      "what": "One made-up candidate extension per folder, used by the container tests in tests/container/ (make test-container; AC1-AC9 and the P, Q, R and S tests); two-types holds a model file with no readable type name (T2) and one that throws at load unconditionally (S1); exits prints the echo's shape and then throws, calls Deno.exit(0) or runs until stopped (AC6, round 3); unload-methods prints a methods object after swamp's describe (round 5)"
     },
     {
       "path": "tests/fixtures/expected/expected.json",

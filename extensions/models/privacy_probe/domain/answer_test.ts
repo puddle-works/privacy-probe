@@ -127,3 +127,20 @@ Deno.test("answer: at most 20 lines of each kind, then … and N more", () => {
   assertEquals(m.filter((l) => l.startsWith("- ")).length, 20);
   assertEquals(m.at(-1), "… and 3 more");
 });
+
+Deno.test("answer: findings the result counts but doesn't list are said, by method (round 5)", () => {
+  const r: Result = {
+    ...exampleResult(),
+    findingsNotListed: [
+      { method: "lookup", findings: 8990, keyPlaces: 0 },
+      { method: "list", findings: 1, keyPlaces: 1 },
+      { method: "create", findings: 0, keyPlaces: 2 },
+    ],
+  };
+  const { found, missed } = answerTexts(r);
+  assertEquals(
+    found.split("\n").at(-2),
+    "Not listed: lookup (8990 more findings), list (1 more finding, 1 more place the sandbox key was seen), create (2 more places the sandbox key was seen)",
+  );
+  assertEquals(missed, answerTexts(exampleResult()).missed);
+});

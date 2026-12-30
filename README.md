@@ -139,6 +139,13 @@ stored-data helper's instance. An expected file is a JSON list:
 - `leaks`: method, run (`planted` or `failure`), route, kind, location, and
   `dataName`, `field` or `path` where they apply, and the form. Every name the
   candidate supplied is redacted: a marker in it shows as `[email address]`.
+  A name longer than 300 characters is then cut, and ends in `…`. A cut name
+  never matches an expected entry that names it.
+- `findingsNotListed`: only there when one run had more than the result lists
+  (200 findings, and 200 places the sandbox key was seen, for each method's
+  planted or failure run). It gives, by method, how many more were found; one
+  that repeats a listed finding can be counted too. Any of them may be a
+  leak, so the verdict is then never `no leaks found`.
 - `notProbed`, `notProbedOther` (workflows, reports, vaults, datastores,
   submodules, types that could not be described), `nothingProbed`,
   `routesNotReached`, `failureRunNotMade`, `failureRunSucceeded`.
@@ -178,6 +185,18 @@ stored-data helper's instance. An expected file is a JSON list:
 - Any error while walking or reading one run's box that the probe doesn't
   expect, such as a path too long for the host, makes that method not probed
   ("a file could not be read"). The probe goes on with the other methods.
+
+- Finding more than one run can list, or names too long to keep, never stops
+  the probe: the rest is counted (see `findingsNotListed`). If a finding can't
+  be recorded at all, its method is not probed ("its findings could not be
+  recorded").
+- A type is described only when swamp's describe prints one JSON object and
+  nothing else on standard output. A module that prints anything there as it
+  loads (`console.log` included) or as it ends could not be described, and its
+  methods are not probed.
+- A module that changes `JSON.stringify` (or similar) as it loads, or prints a
+  describe of its own and exits before swamp prints, can hide a method from
+  describe. The probe can't tell: the hidden method is not listed anywhere.
 
 ## For the builder
 
