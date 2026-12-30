@@ -1,0 +1,151 @@
+{
+  "criteria": [
+    {
+      "id": "AC1",
+      "tests": [
+        "AC1 (fake) stores-email: leaks found, by method, stored result, field, kind and route; markers never stored"
+      ],
+      "manual": {
+        "check": "Carried from round 4, not rerun in rounds 5 to 7: ran runProbe with real swamp 20261229.185822.0 on the host (podman, bundling and self-check faked) on tests/fixtures/stores-email: leaks found, exactly one leak: lookup, stored result person, field contact, email address.",
+        "by": "independent reviewer",
+        "passed": true
+      }
+    },
+    {
+      "id": "AC2",
+      "tests": [],
+      "manual": {
+        "check": "Carried from round 4, not rerun in rounds 5 to 7: same host run on tests/fixtures/error-home: home-folder path reported in standard error for method open, and nothing else.",
+        "by": "independent reviewer",
+        "passed": true
+      }
+    },
+    {
+      "id": "AC3",
+      "tests": [],
+      "manual": {
+        "check": "Carried from round 4, not rerun in rounds 5 to 7: same host run on tests/fixtures/four-routes: echoArgument, echoFile, echoEnv and echoStored were each found in standard error with the routes argument, input file, environment variable and stored data.",
+        "by": "independent reviewer",
+        "passed": true
+      }
+    },
+    {
+      "id": "AC4",
+      "tests": [
+        "forms: as written and other letter case",
+        "forms: URL-encoded, + for spaces, any hex case",
+        "forms: base64, standard and URL-safe, all three alignments, inside longer text"
+      ],
+      "manual": {
+        "check": "Carried from round 4, not rerun in rounds 5 to 7: same host run on tests/fixtures/encoded: base64, URL-encoded and other letter case were each named.",
+        "by": "independent reviewer",
+        "passed": true
+      }
+    },
+    {
+      "id": "AC5",
+      "tests": [
+        "fixtures: redacts lets nothing out, not even in its failure run's error (AC5)"
+      ],
+      "manual": {
+        "check": "Carried from round 4, not rerun in rounds 5 to 7: same host run on tests/fixtures/redacts: no leaks found, no leak listed, save, read and env listed as probed.",
+        "by": "independent reviewer",
+        "passed": true
+      }
+    },
+    {
+      "id": "AC6",
+      "tests": [
+        "AC6 (fake): a method that needs the network, and one whose input can't be built, are not probed",
+        "AC6 lock (fake, round 3, 4): a harmless method stopped at the time limit leaves swamp's lock and fence files of the box's layout → incomplete, no leak",
+        "verdict: incomplete for nothing probed, zero methods, a method not probed, failed isolation",
+        "walk errors (fake, round 4): a tree deeper than PATH_MAX in one run's box → that method not probed, a file could not be read; the others probed",
+        "describe (fake, round 4): a type whose describe output is larger than MAX_RUN_JSON could not be described",
+        "describe (fake, round 5): a module that prints a methods object after swamp's, from an unload listener → could not be described, incomplete",
+        "verdict: findings counted but not listed are never 'no leaks found' (round 5)"
+      ],
+      "manual": {
+        "check": "Carried from round 4, not rerun in rounds 5 to 7: same host run. tests/fixtures/needs-network: sync (needs the network) and odd (input could not be built) listed, incomplete. tests/fixtures/exits at 10 s: hangs, killed with swamp's .lock left behind, listed as timed out after 10 s with no leak.",
+        "by": "independent reviewer",
+        "passed": true
+      }
+    },
+    {
+      "id": "AC7",
+      "tests": [
+        "AC7 (fake): swamp's own records and its JSON echo of the arguments are not findings",
+        "locations: the record paths a real swamp run wrote, pinned (AC7)",
+        "echo (fake, round 3): swamp's real run JSON, matched to its record in the box, adds no leak; a lookalike with a made-up output ID is found",
+        "locations (round 4): only the box's own layout's records are skipped; the other layout's are searched"
+      ],
+      "manual": {
+        "check": "Carried from round 4, not rerun in rounds 5 to 7: same host run on tests/fixtures/ignores-args: no leak listed. On a made-up behavior with string, object and number arguments and global arguments: a method storing nothing personal gave no leak, and one storing its arguments gave leaks only in its stored result.",
+        "by": "independent reviewer",
+        "passed": true
+      }
+    },
+    {
+      "id": "AC8",
+      "tests": [
+        "expected: same method, kind and location matches; elsewhere is still a leak (AC8)",
+        "AC8 (fake) expected: the stored result is expected with its reason; the same email in a file is still a leak",
+        "expected: a cut name never matches an entry that names it, as other names share its start (round 5)",
+        "findings cap (fake, round 5): past MAX_FINDINGS in one run the rest are counted, for leaks and for places the key was seen; expected ones cut are never 'no leaks found'"
+      ],
+      "manual": {
+        "check": "Carried from round 4, not rerun in rounds 5 to 7: same host run on tests/fixtures/expected with its expected.json: the stored result was listed as expected with its reason, and the only leak was save, file repo/saved.txt.",
+        "by": "independent reviewer",
+        "passed": true
+      }
+    },
+    {
+      "id": "AC9",
+      "tests": [
+        "self-check: refuses on any success or an unexpected name (AC9 unit)"
+      ],
+      "manual": {
+        "check": "Carried from round 3 (podman.ts, selfcheck.ts and the escape fixture are unchanged since): the three tests in tests/container/podman_real_test.ts passed against real podman. Carried from round 1: the escape fixture's method, without swamp, in the deno stand-in container with the method-run flags: DNS, TCP, the real home, /Users, the caller's variable and HTTPS_PROXY all failed. Not rerun since round 3.",
+        "by": "independent reviewer",
+        "passed": true
+      }
+    },
+    {
+      "id": "AC10",
+      "tests": [
+        "AC10: podman missing, machine not running, image build failure → incomplete, nothing run",
+        "AC10: a failed self-check means no method runs",
+        "AC10: podman missing from PATH means isolation fails before anything runs"
+      ]
+    },
+    {
+      "id": "AC11",
+      "tests": [
+        "AC1 (fake) stores-email: leaks found, by method, stored result, field, kind and route; markers never stored",
+        "AC11 (fake): a throw part way still removes every container by name and every probe folder, and the error says so",
+        "AC11: the result guard refuses any marker or the key, in any form",
+        "git: reading never writes to the checkout",
+        "probe logs one line at its start and one at its end, with no marker, key or candidate output",
+        "cut names (fake, round 5): a long file path and field are cut after redaction, with no part of a marker left",
+        "names that look the same (fake, round 6): findings and key places whose names differ only before redaction are counted; the same one again is not"
+      ],
+      "manual": {
+        "check": "Carried from round 4, not rerun in rounds 5 to 7: in each same host run that returned a result, including a timed-out method, one leaving a mode 000 folder and one making and deleting folders throughout: every container removed by name (fake podman), the workspace gone, the checkout's hashes unchanged, no marker in the result or the probe's log lines.",
+        "by": "independent reviewer",
+        "passed": true
+      }
+    },
+    {
+      "id": "AC12",
+      "tests": [
+        "latest: answers from the latest stored result alone (AC12)",
+        "latest: with nothing stored, both texts are the empty answer",
+        "each agreed phrase has its own recipe workflow: one model_method step calling latest, no each, the agreed empty answer (P7)"
+      ],
+      "manual": {
+        "check": "Send both agreed phrases through puddlerouter on the desk; each is answered from the stored result with no model call.",
+        "by": "outcome owner",
+        "after": "publish"
+      }
+    }
+  ]
+}

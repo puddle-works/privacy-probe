@@ -1,0 +1,82 @@
+{
+  "extension": "@puddleworks/privacy-probe",
+  "version": "2026.12.29.1",
+  "reviewedAt": "2026-12-30T18:44:15Z",
+  "dimensions": [
+    {
+      "id": "credentials-secrets",
+      "verdict": "pass",
+      "note": "Read the changed key path: each place the key was seen is redacted, then cut or withheld, before it is kept; a place that only looks the same is counted, not dropped. The names as given are held in memory only, never in the result, and guardResult still checks the whole result. The rest carried from round 6. No run with a real key."
+    },
+    {
+      "id": "logging-quality",
+      "verdict": "pass",
+      "note": "carried from round 6: probe and latest log at info on entry and completion, with only the commit, redacted name, verdict and counts. Not blocking: string interpolation, not structured placeholders."
+    },
+    {
+      "id": "error-handling",
+      "verdict": "pass",
+      "note": "Round 6 issue fixed: in record() every finding but one already seen uses up MAX_FINDINGS, also when its name was withheld, cut, redacted to the same text, or can't be recorded; past the cap no path is built. Run with the fake podman and a 512 MB heap: a withheld first key over 120,000 marker levels took 7.4 s, 1 listed and 119,999 counted. A 3.8 MB first key over 250 levels took 1.7 s; 40,000 levels with the key as the marker took 6.7 s. No case found where a finding goes unsaid."
+    },
+    {
+      "id": "testing-completeness",
+      "verdict": "pass",
+      "note": "make test: 193 passed, 0 failed, none skipped. The five new tests were read and check what they say; run against round 6's service.ts all five fail. deno check passes. Container tests were read in earlier rounds, not run (no key)."
+    },
+    {
+      "id": "idempotency-resilience",
+      "verdict": "pass",
+      "note": "carried from round 6: fresh names and folders per run; cleanup runs before the result is made."
+    },
+    {
+      "id": "api-contracts",
+      "verdict": "pass",
+      "note": "carried from round 6: Fixed: parseDescribe accepts only one JSON object with a methods list and nothing else, up to 4 MiB; text or an object before or after gives null, so the type could not be described and the verdict is incomplete (tests read and passed, one running the fixture's real unload listener in deno). README and ADR 0007 state what stays undetected: a patched JSON.stringify, or a describe printed before an early exit. Not run with real swamp in round 6. Duplicate JSON keys: accepted as is."
+    },
+    {
+      "id": "resource-management",
+      "verdict": "pass",
+      "note": "Search time and memory are now bounded for withheld names too (figures under error-handling). The names as given are kept only for listed or counted findings within the cap, and not for cut or withheld names. The long argument built for a recursive schema is accepted as is."
+    },
+    {
+      "id": "published-surface-hygiene",
+      "verdict": "pass",
+      "note": "Searched the commit except CLAUDE.md for macOS home paths, the owner's name and email domain: none. The new tests use made-up names."
+    },
+    {
+      "id": "schema-strictness",
+      "verdict": "pass",
+      "note": "Schemas unchanged and strict. findingsNotListed now also counts repeats of withheld and redacted names, so the cap is said in the result and the found answer in every case. Mechanical checks: the changed code writes only fields the schema has."
+    },
+    {
+      "id": "lifetime-gc",
+      "verdict": "pass",
+      "note": "carried from round 6: result is infinite and keeps 20; answer is infinite and keeps 5."
+    },
+    {
+      "id": "crud-completeness",
+      "verdict": "na",
+      "note": "carried from round 6: not a CRUD behavior."
+    },
+    {
+      "id": "preflight-checks",
+      "verdict": "pass",
+      "note": "carried from round 6: inputs, podman, the image, the sign-in and the self-check come before any candidate method. No labelled swamp checks; the plan asks for none."
+    },
+    {
+      "id": "instance-names",
+      "verdict": "pass",
+      "note": "carried from round 6: result and answer each have one instance, written by one method."
+    },
+    {
+      "id": "data-access",
+      "verdict": "pass",
+      "note": "carried from round 6: latest uses readResource and validates what it reads."
+    },
+    {
+      "id": "version-upgrades",
+      "verdict": "na",
+      "note": "carried from round 6: first version."
+    }
+  ]
+}
