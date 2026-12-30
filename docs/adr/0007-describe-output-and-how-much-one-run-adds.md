@@ -28,9 +28,13 @@ most 200 findings and 200 places the sandbox key was seen. The rest are
 counted by method in `findingsNotListed`, and the `found` answer says so. Each
 name the candidate chose (field path, data name, file path, method) is redacted
 in full, then cut to 300 characters with a `…`, so a cut never leaves part of
-a marker. Names are redacted and cut as they are found, and a field path is
-built only for a finding that is kept, so memory stays bounded. A finding that
-still can't be recorded makes its method not probed; the probe goes on.
+a marker. A name that would hold a marker once written as JSON becomes
+`[withheld name]`. Names are redacted and cut as they are found. Every finding
+uses up the run's 200, whatever its name became: one that only looks the same
+as a listed one, because a name was cut, withheld or redacted, is counted, and
+so is one that can't be recorded. Only the same finding seen again is not. Past
+200, no field path is built, so time and memory stay bounded. A finding that
+can't be recorded also makes its method not probed; the probe goes on.
 
 ## Consequences
 

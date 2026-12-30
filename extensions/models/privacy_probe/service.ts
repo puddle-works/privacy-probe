@@ -53,10 +53,10 @@ import {
 import {
   cleanName,
   type Hit,
-  isCut,
   redact,
   scanChunks,
   scanText,
+  standsForMany,
 } from "./domain/forms.ts";
 import {
   buildFromSchema,
@@ -236,12 +236,15 @@ export const MAX_FINDINGS = 200;
 
 const NOT_RECORDED = "its findings could not be recorded";
 
-/** What one run has added to the result so far. */
+/**
+ * What one run has used of its MAX_FINDINGS, of each: those listed, and those
+ * counted because they look the same as a listed one or can't be recorded.
+ */
 interface RunFindings {
-  /** Findings listed, and those that only repeat a listed one once cut. */
-  used: number;
+  /** Tells this run's method apart from another with the same cleaned name. */
+  n: number;
+  findings: number;
   keyPlaces: number;
-  seen: Set<string>;
 }
 
 /** What a probe gathers before the result is made. */
@@ -263,6 +266,8 @@ class Probe {
   /** Methods (or types) with a finding that could not be recorded. */
   unrecorded = new Set<string>();
   readonly #runs = new Map<string, RunFindings>();
+  /** Each finding and key place listed, as shown, with the names as given that it was seen for. */
+  readonly #listed = new Map<string, Set<string>>();
   probed: string[] = [];
   notProbed: Array<{ method: string; reason: string }> = [];
   notProbedOther: Array<
@@ -326,10 +331,33 @@ class Probe {
   }
 
   /**
+   * Whether a finding shown as `shown` is new, one already seen, or another
+   * one that only looks the same: always so once a name was cut or withheld,
+   * else when its names as given differ (they were redacted).
+   */
+  #look(
+    shown: string,
+    names: string[],
+    given: string[],
+  ): "new" | "seen" | "another" {
+    // Not kept for a cut or withheld name, which can be very long.
+    const as = names.some(standsForMany) ? undefined : JSON.stringify(given);
+    const before = this.#listed.get(shown);
+    if (!before) {
+      this.#listed.set(shown, new Set(as === undefined ? [] : [as]));
+      return "new";
+    }
+    if (as !== undefined && before.has(as)) return "seen";
+    if (as !== undefined) before.add(as);
+    return "another";
+  }
+
+  /**
    * Records hits in one place as leaks, or as the key seen there, at most
-   * MAX_FINDINGS of each for one run; the rest are counted. A finding that
+   * MAX_FINDINGS of each for one run; the rest are counted. Every finding but
+   * one already seen uses up the cap, whatever its name became. A finding that
    * can't be recorded is counted too, and its method is not probed: it never
-   * stops the probe. The field path is built only for a finding that is kept.
+   * stops the probe. The field path is built only until the cap is reached.
    */
   record(hits: Hit[], method: string, run: "planted" | "failure", where: {
     location: Location;
@@ -341,27 +369,25 @@ class Probe {
     if (hits.length === 0) return;
     const id = `${run} ${method}`;
     const so: RunFindings = this.#runs.get(id) ??
-      { used: 0, keyPlaces: 0, seen: new Set() };
+      { n: this.#runs.size, findings: 0, keyPlaces: 0 };
     this.#runs.set(id, so);
     for (const h of hits) {
       const isKey = h.id === this.keyId;
       const m = this.markers[h.id];
       if (!isKey && !m) continue;
       const what = isKey ? "keyPlaces" : "findings";
-      if ((isKey ? so.keyPlaces : so.used) >= MAX_FINDINGS) {
+      if (so[what] >= MAX_FINDINGS) {
         this.#cut(method, what);
         continue;
       }
       try {
         if (isKey) {
           const place = this.clean(where.describe);
-          if (this.keySeen.has(place)) {
-            // Two long places can be the same once cut.
-            if (isCut(place)) this.#cut(method, what);
-            continue;
-          }
-          this.keySeen.add(place);
+          const look = this.#look(`key ${place}`, [place], [where.describe]);
+          if (look === "seen") continue;
           so.keyPlaces++;
+          if (look === "new") this.keySeen.add(place);
+          else this.#cut(method, what);
           continue;
         }
         const field = where.field?.();
@@ -381,20 +407,19 @@ class Probe {
           ...names,
           form: h.form,
         };
-        const k = JSON.stringify(leak);
-        if (so.seen.has(k)) {
-          // A repeat of a listed finding, unless its name was cut: then it is another one that looks the same.
-          if (Object.values(names).some(isCut)) {
-            so.used++;
-            this.#cut(method, what);
-          }
-          continue;
-        }
-        so.seen.add(k);
+        const look = this.#look(JSON.stringify(leak), Object.values(names), [
+          String(so.n),
+          where.dataName ?? "",
+          field ?? "",
+          where.path ?? "",
+        ]);
+        if (look === "seen") continue;
+        so.findings++;
         this.found.add(method);
-        so.used++;
-        this.leaks.push(leak);
+        if (look === "new") this.leaks.push(leak);
+        else this.#cut(method, what);
       } catch {
+        so[what]++;
         this.unrecorded.add(method);
         this.#cut(method, what);
       }

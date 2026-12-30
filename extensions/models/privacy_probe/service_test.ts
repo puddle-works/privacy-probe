@@ -13,7 +13,7 @@ import { type ContainerSpec, type Platform, type Podman, type RunOptions, type R
 import { guardResult, lastObject, MAX_FINDINGS, MAX_RUN_JSON, parseDescribe, type Ports, Refused, runProbe, withoutEcho } from "./service.ts";
 import type { Marker } from "./domain/markers.ts";
 import { answerTexts } from "./domain/answer.ts";
-import { MAX_NAME } from "./domain/forms.ts";
+import { MAX_NAME, WITHHELD_NAME } from "./domain/forms.ts";
 import { ResultSchema } from "./domain/result.ts";
 import { commitFromEntries, type Entry, hashTree, newRepo } from "./testkit_test.ts";
 
@@ -1545,12 +1545,46 @@ Deno.test("describe (round 5): the unload-methods fixture prints its object last
   assertEquals(parseDescribe(swamps + "\n")?.methods.map((m) => m.name), ["visible", "hidden"]);
 });
 
+/** What JSON writes as a backslash and a letter: before the rest of a marker that starts with the letter, a name is withheld. */
+const ESCAPED: Record<string, string> = { b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+
+/** A marker that a name is withheld for, once its first letter is swapped for the control character. */
+function almost(marker: string): string {
+  return ESCAPED[marker[0]] + marker.slice(1);
+}
+
+/**
+ * Runs a probe whose email argument marker starts with a letter in ESCAPED.
+ * Markers are random, so a probe with another one is stopped as soon as its
+ * markers are made, and started again.
+ */
+async function probeWithEscapable(probeArgs: ReturnType<typeof args>, f: FakePodman, onMarkers?: (m: Marker[]) => void) {
+  for (let attempt = 0; attempt < 300; attempt++) {
+    let fits = false;
+    try {
+      return await runProbe(
+        probeArgs,
+        KEY,
+        ports(f, (m) => {
+          fits = m.some((x) => x.route === "argument" && x.kind === "email address" && x.value[0] in ESCAPED);
+          if (!fits) throw new Error("another marker is needed");
+          onMarkers?.(m);
+        }),
+      );
+    } catch (err) {
+      if (fits) throw err;
+    }
+  }
+  throw new Error("no marker with a fitting first letter in 300 probes");
+}
+
 /**
  * One probe whose first method stores a marker as the key at every one of
- * `depth` nested levels, printed as JSON. Run by the test below in a child
- * process with a 512 MB heap; exported for it.
+ * `depth` nested levels, printed as JSON. With `withheld`, one more key above
+ * them makes every one of their field paths a withheld name. Run by the tests
+ * below in a child process with a 512 MB heap; exported for them.
  */
-export async function deepKeysProbe(depth: number): Promise<void> {
+export async function deepKeysProbe(depth: number, withheld = false): Promise<void> {
   const c = await candidate();
   try {
     let markers: Marker[] = [];
@@ -1559,12 +1593,15 @@ export async function deepKeysProbe(depth: number): Promise<void> {
       method: {
         deep: async (x) => {
           const contact = JSON.stringify(x.input().contact);
-          await writeIn(x.host("/box/repo"), `.swamp/data/@example/one/${CANDIDATE_ID}/nested/1/raw`, `{${contact}:`.repeat(depth) + "1" + "}".repeat(depth));
+          let raw = `{${contact}:`.repeat(depth) + "1" + "}".repeat(depth);
+          // The failure run's contact is not a marker, and may start with any letter.
+          if (withheld && String(x.input().contact)[0] in ESCAPED) raw = `{${JSON.stringify(almost(String(x.input().contact)))}:${raw}}`;
+          await writeIn(x.host("/box/repo"), `.swamp/data/@example/one/${CANDIDATE_ID}/nested/1/raw`, raw);
         },
         plain: (x) => storeResult(x, "@example/one", "person", { contact: x.input().contact }),
       },
     });
-    const result = await runProbe(args(c), KEY, ports(f, (m) => markers = m));
+    const result = withheld ? await probeWithEscapable(args(c), f, (m) => markers = m) : await runProbe(args(c), KEY, ports(f, (m) => markers = m));
     guardResult(result, [...markers.map((m) => m.value), KEY]);
     console.log(JSON.stringify(result));
   } finally {
@@ -1596,6 +1633,118 @@ for (const depth of [9_000, 40_000]) {
     assert(r.leaks.some((l) => l.method === "plain" && l.field === "contact"), "the next method is still searched");
   });
 }
+
+/** Several times the 3 to 10 s it takes on a laptop, idle or busy, for a slow CI runner; when every path was built it took minutes. */
+const DEEP_LIMIT_MS = 60_000;
+
+for (const depth of [MAX_FINDINGS + 50, 40_000]) {
+  Deno.test(`withheld names (fake, round 6): a marker as the key at ${depth} levels under a key that makes each path withheld → one listed, the rest counted, within ${DEEP_LIMIT_MS / 1000} s and a 512 MB heap`, async () => {
+    const out = await new Deno.Command(Deno.execPath(), {
+      args: ["eval", "--v8-flags=--max-old-space-size=512", `import { deepKeysProbe } from ${JSON.stringify(import.meta.url)}; await deepKeysProbe(${depth}, true);`],
+      stdout: "piped",
+      stderr: "piped",
+      signal: AbortSignal.timeout(DEEP_LIMIT_MS),
+    }).output();
+    assert(out.success, `${out.signal ?? out.code}: ${dec.decode(out.stderr).slice(-2000)}`);
+    // deepKeysProbe has checked that no marker is in it (guardResult).
+    const r = ResultSchema.parse(JSON.parse(dec.decode(out.stdout)));
+    assertEquals(r.verdict, "leaks found");
+    assertEquals(r.probed, ["deep", "plain"]);
+    assertEquals(r.leaks.filter((l) => l.method === "deep").map((l) => l.field), [WITHHELD_NAME]);
+    assertEquals(r.findingsNotListed, [{ method: "deep", findings: depth - 1, keyPlaces: 0 }]);
+    assert(r.leaks.some((l) => l.method === "plain" && l.field === "contact"), "the next method is still searched");
+  });
+}
+
+Deno.test("names that look the same (fake, round 6): findings and key places whose names differ only before redaction are counted; the same one again is not", async () => {
+  const c = await candidate();
+  try {
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { cases: EMAIL_ARGS, places: EMAIL_ARGS, twice: EMAIL_ARGS }) },
+      method: {
+        // Five keys, each the marker with another letter in upper case: all are the field "[email address]".
+        cases: (x) => {
+          const v = String(x.input().contact);
+          return storeResult(x, "@example/one", "people", Object.fromEntries([0, 1, 2, 3, 4].map((i) => [v.slice(0, i) + v[i].toUpperCase() + v.slice(i + 1), 1])));
+        },
+        // Five files that hold the key, all in withheld paths.
+        places: async (x) => {
+          const v = String(x.input().contact);
+          if (!(v[0] in ESCAPED)) return;
+          for (let i = 0; i < 5; i++) await writeIn(x.host("/box/repo"), `out/${almost(v)}/${i}.txt`, KEY);
+        },
+        // Two versions of one stored result, with the marker as the same field.
+        twice: async (x) => {
+          for (const version of [1, 2]) {
+            await writeIn(x.host("/box/repo"), `.swamp/data/@example/one/${CANDIDATE_ID}/person/${version}/raw`, JSON.stringify({ [String(x.input().contact)]: 1 }));
+          }
+        },
+      },
+    });
+    const r = await probeWithEscapable(args(c), f);
+    assertEquals(r.leaks.filter((l) => l.method === "cases").map((l) => [l.field, l.form]), [["[email address]", "other letter case"]]);
+    assertEquals(r.leaks.filter((l) => l.method === "twice").length, 1);
+    assertEquals(r.sandboxKeySeen, [WITHHELD_NAME]);
+    assertEquals(r.findingsNotListed, [
+      { method: "cases", findings: 4, keyPlaces: 0 },
+      { method: "places", findings: 0, keyPlaces: 4 },
+    ]);
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("method names that look the same once cut (fake, round 6): the second method's findings are counted, not dropped", async () => {
+  // Two long types with a method of the same name: each is named by its type, and both are cut to one name.
+  const long = `@example/${"a".repeat(200)}/${"b".repeat(200)}`;
+  const c = await candidate(["x", "y"].map((n) => ({ path: `extensions/models/${n}.ts`, content: MODEL(`${long}/${n}`) })));
+  try {
+    const f = new FakePodman({
+      describe: {
+        "@example/one": describeOf("@example/one", {}),
+        [`${long}/x`]: describeOf(`${long}/x`, { save: EMAIL_ARGS }),
+        [`${long}/y`]: describeOf(`${long}/y`, { save: EMAIL_ARGS }),
+      },
+      method: { save: (x) => storeResult(x, "@example/one", "person", { contact: x.input().contact }) },
+    });
+    const r = await runProbe(args(c), KEY, ports(f));
+    const cut = long.slice(0, MAX_NAME) + "…";
+    assertEquals(r.probed, [cut, cut]);
+    assertEquals(r.leaks.map((l) => [l.method, l.field]), [[cut, "contact"]]);
+    assertEquals(r.findingsNotListed, [{ method: cut, findings: 1, keyPlaces: 0 }]);
+  } finally {
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
+
+Deno.test("findings that can't be recorded (fake, round 6) use up the run's cap: past it they are only counted, not tried", async () => {
+  const c = await candidate();
+  const real = JSON.stringify;
+  try {
+    const n = MAX_FINDINGS + 50;
+    const f = new FakePodman({
+      describe: { "@example/one": describeOf("@example/one", { odd: EMAIL_ARGS }) },
+      method: { odd: (x) => storeResult(x, "@example/one", "boom", Array.from({ length: n }, () => x.input().contact)) },
+    });
+    let tried = 0;
+    // deno-lint-ignore no-explicit-any
+    (JSON as any).stringify = (v: any, ...rest: any[]) => {
+      if (v?.dataName === "boom" && v.run === "planted") {
+        tried++;
+        throw new RangeError("Invalid string length");
+      }
+      // deno-lint-ignore no-explicit-any
+      return (real as any)(v, ...rest);
+    };
+    const r = await runProbe(args(c), KEY, ports(f));
+    assertEquals(tried, MAX_FINDINGS);
+    assertEquals(r.findingsNotListed, [{ method: "odd", findings: n, keyPlaces: 0 }]);
+    assertEquals(r.notProbed, [{ method: "odd", reason: "its findings could not be recorded" }]);
+  } finally {
+    JSON.stringify = real;
+    await Deno.remove(c.dir, { recursive: true });
+  }
+});
 
 Deno.test("findings cap (fake, round 5): past MAX_FINDINGS in one run the rest are counted, for leaks and for places the key was seen; expected ones cut are never 'no leaks found'", async () => {
   const c = await candidate();

@@ -249,6 +249,11 @@ export function isCut(name: string): boolean {
   return name.length === MAX_NAME + 1 && name.endsWith("…");
 }
 
+/** Whether `cleanName` cut or withheld this name: other names can look the same. */
+export function standsForMany(name: string): boolean {
+  return isCut(name) || name === WITHHELD_NAME;
+}
+
 /**
  * A candidate-supplied name as the result keeps it: every value redacted in
  * the whole name first, and only then cut to MAX_NAME, so a cut never leaves
